@@ -13,7 +13,7 @@ test('the screen says what it knows and Try again draws it afresh', async () => 
   expect(screen.queryByText(/undefined is not an object/)).toBeNull(); // no programmer's message on screen
   await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
   expect(retry).toHaveBeenCalledTimes(1);
-});
+}, 20_000); // the first render of a suite can pass 5 s on a busy PC (a flaky failure on 2026-11-28)
 
 test('the root layout exports it, so Expo Router uses it for every screen', () => {
   const layout = readFileSync(join(__dirname, '../../app/_layout.tsx'), 'utf8');
