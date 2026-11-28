@@ -1,0 +1,58 @@
+// The bar that says what just happened ("Added 3 files") or what's wrong with the saved library.
+import { useEffect } from 'react';
+import { AccessibilityInfo, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+
+import { useClock } from '@/components/ui';
+import { dismissProblem, retryRead, useNotices } from '@/lib/store';
+import { F, themed } from '@/theme';
+
+const READ_FAILED_BAR = "Spokeshelf couldn't open your library. Nothing is being saved, so nothing is overwritten. Your book files are safe. Close Spokeshelf fully and open it again.";
+const problemText = (k: number) =>
+  `${k === 1 ? 'One saved item' : `${k} saved items`} couldn't be read and ${k === 1 ? 'is' : 'are'} left out. Your book files are untouched.`;
+
+/** Fresh for `ms` after it was made; one stamped in the future (the clock moved back) does not stick. */
+const fresh = (at: number, now: number, ms: number) => at <= now + 2000 && now - at < ms;
+
+/** One instance, in the root layout, speaks each message; `silent` copies (inside the iPhone's player sheet, which covers
+ * the root) only show it, so VoiceOver never hears a message twice. */
+export function Notices({ silent }: { silent?: boolean } = {}) {
+  const n = useNotices();
+  const now = useClock(1000);
+  const flash = n.flash && fresh(n.flash.at, now, 5000) ? n.flash : null;
+  const st = useSt();
+  // VoiceOver ignores accessibilityLiveRegion (Android only), so each new message is spoken once on iOS.
+  const spoken = n.readFailed ? 'readFailed' : n.problem ? `problem:${n.problem}` : flash ? `flash:${flash.at}` : '';
+  const words = n.readFailed ? READ_FAILED_BAR : n.problem ? problemText(n.problem) : flash ? flash.text : '';
+  useEffect(() => {
+    if (spoken && !silent && Platform.OS !== 'android') AccessibilityInfo.announceForAccessibility(words);
+  }, [spoken]); // eslint-disable-line react-hooks/exhaustive-deps -- once per message, not on every tick
+  if (n.readFailed) {
+    return (
+      <View style={st.bar} accessibilityLiveRegion="polite">
+        <Text style={st.text}>{READ_FAILED_BAR}</Text>
+        <Pressable onPress={() => retryRead()} accessibilityRole="button" accessibilityLabel="Try again" hitSlop={12}>
+          <Text style={[st.text, st.action]}>Try again</Text>
+        </Pressable>
+      </View>
+    );
+  }
+  if (n.problem) {
+    return (
+      <View style={st.bar} accessibilityLiveRegion="polite">
+        <Text style={st.text}>{problemText(n.problem)}</Text>
+        <Pressable onPress={dismissProblem} accessibilityRole="button" accessibilityLabel="Dismiss" hitSlop={12}>
+          <Text style={[st.text, st.action]}>OK</Text>
+        </Pressable>
+      </View>
+    );
+  }
+  if (flash) return <View style={st.bar} accessibilityLiveRegion="polite"><Text style={st.text}>{flash.text}</Text></View>;
+  return null;
+}
+
+const useSt = themed(c => StyleSheet.create({
+  bar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, backgroundColor: c.text, borderRadius: 12,
+    paddingHorizontal: 16, paddingVertical: 12 },
+  text: { fontFamily: F.sans, fontSize: 16, lineHeight: 21, color: c.bg, flexShrink: 1 },
+  action: { fontWeight: '700', textDecorationLine: 'underline' },
+}));

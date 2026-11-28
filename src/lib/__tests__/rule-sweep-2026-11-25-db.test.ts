@@ -1,0 +1,76 @@
+/* eslint-disable import/first, @typescript-eslint/no-require-imports -- jest.mock must run before the imports, and a test reopens the app with require() */
+// The checklist rule sweep of 2026-11-25 (APP-CHECKLIST 43bx, 43cu, 43db): the app's own db.native.ts against real
+// SQLite (Node's, test-support/fake-expo-sqlite.js). These confirm rules the code already met, so they keep holding.
+// The SQLite stand-in here cuts every string it is given at a NUL character, as some native bindings do (43db).
+jest.mock('expo-file-system', () => jest.requireActual('../../../test-support/native-fakes').fsModule());
+jest.mock('expo-sqlite', () => {
+  const real = jest.requireActual('../../../test-support/fake-expo-sqlite');
+  const cut = (p: unknown[]): unknown[] => p.map(v => (Array.isArray(v) ? cut(v) : typeof v === 'string' && v.includes('\u0000') ? v.slice(0, v.indexOf('\u0000')) : v));
+  return {
+    ...real,
+    openDatabaseSync: (...a: unknown[]) => {
+      const h = real.openDatabaseSync(...a);
+      return { ...h, runSync: (sql: string, ...p: unknown[]) => h.runSync(sql, ...cut(p)) };
+    },
+  };
+});
+
+import type { Bookmark, Track } from '../library';
+
+type Db = typeof import('../db.native');
+const open = (): Db => { jest.resetModules(); return require('../db.native') as Db; };
+const fake = () => require('expo-sqlite').__fake as { reset(): void; raw(f: string): { exec(s: string): void; prepare(s: string): { get(): unknown; run(...a: unknown[]): unknown }; close(): void } };
+
+const track = (id: string, file: string): Track => ({
+  id, file, size: 10, title: `T ${id}`, artist: null, albumArtist: null, album: 'A', trackNo: null, discNo: null, year: null, genre: null,
+  duration: 600, art: null, playable: true, addedAt: 1,
+});
+const mark = (id: string, part: string, note: string): Bookmark => ({ id, part, at: 5, note, createdAt: 1 });
+
+beforeEach(() => { jest.resetModules(); fake().reset(); });
+
+test('43bx: a change that fails at its last write leaves every table as it was', () => {
+  let db = open();
+  db.putTracks([track('a', 'A.mp3')]);
+  expect(() => db.batch(() => {
+    db.putTracks([track('b', 'B.mp3')]);
+    db.putProgress({ id: 'p', part: 'b', at: 3, updatedAt: 2, startedAt: 1, finished: false });
+    db.putBookmark(mark('m', 'b', 'x'));
+    db.putTracks([{ ...track('c', 'C.mp3'), title: null as unknown as string }]); // refused by the table, as a full disk would be
+  })).toThrow();
+  db = open();
+  const d = db.loadAll();
+  expect(d.tracks.map(t => t.id)).toEqual(['a']);
+  expect(d.progress).toEqual([]);
+  expect(d.bookmarks).toEqual([]);
+});
+
+test('43cu: a version 1 library is upgraded once, rows kept, and opening it again changes nothing', () => {
+  const raw = fake().raw('spokeshelf.db');
+  raw.exec(`CREATE TABLE track (id TEXT PRIMARY KEY NOT NULL, file TEXT NOT NULL UNIQUE, size INTEGER NOT NULL, title TEXT NOT NULL,
+     artist TEXT, album_artist TEXT, album TEXT, track_no INTEGER, disc_no INTEGER, year INTEGER, genre TEXT, duration REAL,
+     art TEXT, playable INTEGER NOT NULL, added_at INTEGER NOT NULL, mtime INTEGER, tags_ok INTEGER NOT NULL DEFAULT 1,
+     chapters TEXT);
+   CREATE TABLE progress (id TEXT PRIMARY KEY NOT NULL, json TEXT NOT NULL);
+   CREATE TABLE bookmark (id TEXT PRIMARY KEY NOT NULL, json TEXT NOT NULL);
+   CREATE TABLE setting (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+   PRAGMA user_version = 1;`);
+  raw.prepare(`INSERT INTO track (id, file, size, title, album, duration, playable, added_at) VALUES ('a', 'A.mp3', 10, 'Old', 'A', 600, 1, 1)`).run();
+  raw.close();
+  expect(open().loadAll().tracks.map(t => t.title)).toEqual(['Old']);
+  expect(open().loadAll().tracks.map(t => t.title)).toEqual(['Old']);
+  const after = fake().raw('spokeshelf.db');
+  expect(after.prepare('PRAGMA user_version').get()).toEqual({ user_version: 2 });
+  after.close();
+});
+
+test('43db: a note or setting with a NUL character in it comes back whole', () => {
+  let db = open();
+  db.putTracks([track('a', 'A.mp3')]);
+  db.putBookmark(mark('m', 'a', 'before\u0000after'));
+  db.putSetting('lastBook', 'x\u0000y');
+  db = open();
+  const d = db.loadAll();
+  expect(d.bookmarks[0].note).toBe('before\u0000after');
+  expect(db.loadProblem()).toBe(0);
+});

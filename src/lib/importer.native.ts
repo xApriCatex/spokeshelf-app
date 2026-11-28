@@ -1,0 +1,499 @@
+// Brings books in and keeps the library matched to the books folder.
+// - Import: the Files app picker (iCloud Drive, On My iPhone, other apps' folders) copies the files into Spokeshelf's
+//   folder; several files picked together become one book folder.
+// - Finder / the Files app: files or whole book folders dropped straight in are found on the next scan (launch, return
+//   to the app, or a change seen by the folder watcher).
+// - "Open in Spokeshelf" from another app: iOS puts the file in Documents/Inbox; it is moved into the books folder.
+// The scan only reads tags for new or changed files, so a library of thousands opens in a moment.
+import { useSyncExternalStore } from 'react';
+import { requireOptionalNativeModule } from 'expo';
+import { Directory, File } from 'expo-file-system';
+
+import { extOf, freeName, kindOf, safeName, whyNot } from './formats';
+import { type Book, sortKey, type Track } from './library';
+import { newId } from './model';
+import { covers, shelf } from './paths.native';
+import { bookFolder, coverName, freshen, PRINT_BYTES, printOf, printStart, reconcile, replacedRecording, sameRecording, wanted, type Found } from './scan';
+import { loadProblem } from './db';
+import { applyScan, getData, libraryUnreadable, setFlash } from './store';
+import { readTags } from './tags';
+
+// ---- progress the screens can show ("Adding files: 120 of 400") ----
+/** `checked`: the first look at the folder since launch has finished, so a file missing now is really gone. */
+type Progress = { busy: boolean; done: number; total: number; error: string | null; checked: boolean };
+let progress: Progress = { busy: false, done: 0, total: 0, error: null, checked: false };
+const listeners = new Set<() => void>();
+function setProgress(p: Partial<Progress>) {
+  progress = { ...progress, ...p };
+  listeners.forEach(l => l());
+}
+export const useScanProgress = () => useSyncExternalStore(l => { listeners.add(l); return () => { listeners.delete(l); }; }, () => progress, () => progress);
+
+/** Every file under the books folder, with its path inside it. Folders the app keeps out of view are skipped. */
+function listAll(dir: Directory, prefix = '', out: { found: Found; file: File }[] = []) {
+  for (const item of dir.list()) {
+    const path = prefix + item.name;
+    if (item instanceof Directory) {
+      if (!item.name.startsWith('.') && !(prefix === '' && item.name.toLowerCase() === 'inbox')) listAll(item, path + '/', out);
+    } else if (wanted(path)) {
+      out.push({ found: { file: path.normalize('NFC'), size: item.size ?? 0, mtime: item.modificationTime ?? null }, file: item });
+    }
+  }
+  return out;
+}
+
+/**
+ * Writes a cover once per distinct picture; returns its name, or null if it couldn't be saved (the book still plays).
+ * Written under a temporary name and renamed when complete, so a full phone or a closed app cannot leave half a picture
+ * under the real name (tidyCovers removes any temporary leftovers, as no file uses them).
+ */
+async function saveCover(cover: { data: Uint8Array; ext: 'jpg' | 'png' } | null): Promise<string | null> {
+  if (!cover) return null;
+  let tmp: File | null = null;
+  try {
+    const dir = covers();
+    if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
+    const name = coverName(cover.data, cover.ext);
+    const f = new File(dir, name);
+    if (f.exists) return name;
+    tmp = new File(dir, `tmp-${newId()}-${name}`);
+    await tmp.write(cover.data);
+    await tmp.move(f);
+    return name;
+  } catch (e) {
+    console.warn('cover', e);
+    try { if (tmp?.exists) tmp.delete(); } catch { /* tidyCovers gets it */ }
+    return null;
+  }
+}
+
+async function readRow(file: File, path: string, base: Partial<Track>): Promise<Track> {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  const playable = kindOf(name) === 'playable';
+  let handle: ReturnType<File['open']> | null = null;
+  let tags;
+  let tagsOk = true;
+  let print: string | null = null;
+  try {
+    handle = file.open();
+    tags = await readTags(handle, name);
+    if (tags.readFailed) tagsOk = false;
+    print = await printFrom(handle, file.size ?? 0);
+  } catch {
+    tagsOk = false; // couldn't open the file just now (still copying, iCloud not downloaded): the next scan tries again
+    tags = await readTags({ offset: 0, size: 0, readBytes: async () => new Uint8Array() }, name); // name only
+  } finally {
+    try { handle?.close(); } catch { /* already closed */ }
+  }
+  return {
+    id: newId(), addedAt: Date.now(),
+    ...base,
+    file: path, size: file.size ?? 0, mtime: file.modificationTime ?? null, tagsOk,
+    title: tags.title, artist: tags.artist, albumArtist: tags.albumArtist, album: tags.album, trackNo: tags.trackNo,
+    discNo: tags.discNo, year: tags.year, genre: tags.genre, duration: tags.duration ?? base.duration ?? null, art: await saveCover(tags.cover), playable,
+    chapters: tags.chapters.length ? tags.chapters : null, print,
+  } as Track;
+}
+
+/** The recording's fingerprint (scan.ts printOf) from an open file. Null if those bytes couldn't be read. */
+async function printFrom(handle: ReturnType<File['open']>, size: number): Promise<string | null> {
+  try {
+    handle.offset = printStart(size);
+    return printOf(await handle.readBytes(Math.min(PRINT_BYTES, size)));
+  } catch (e) { console.warn('print', e); return null; }
+}
+
+/**
+ * The file at this path right now, read again (tags and print) and compared with the row the listener saw: true only
+ * when it is surely the same recording. Used right before a delete, so it errs towards keeping the file.
+ */
+async function stillTheSame(f: File, t: Track): Promise<boolean> {
+  if (!isFileOf(f, t)) return false;
+  let handle: ReturnType<File['open']> | null = null;
+  try {
+    handle = f.open();
+    const tags = await readTags(handle, f.name);
+    if (tags.readFailed) return false;
+    const print = await printFrom(handle, f.size ?? 0);
+    if (t.print && print !== t.print) return false;
+    const now = { file: t.file, title: tags.title, artist: tags.artist, albumArtist: tags.albumArtist, album: tags.album, duration: tags.duration ?? null };
+    return sameRecording(now, t);
+  } catch (e) { console.warn('delete check', e); return false; }
+  finally { try { handle?.close(); } catch { /* already closed */ } }
+}
+
+/** Moves anything iOS left in Documents/Inbox ("Open in Spokeshelf") into the books folder. */
+async function emptyInbox(): Promise<number> {
+  const inbox = new Directory(shelf(), 'Inbox');
+  if (!inbox.exists) return 0;
+  let moved = 0;
+  const taken = shelf().list().map(i => i.name);
+  for (const item of inbox.list()) {
+    if (!(item instanceof File)) continue;
+    const kind = kindOf(item.name);
+    if (kind === 'not-audio' || kind === 'protected') {
+      if (kind === 'protected') setFlash(`${item.name}: ${whyNot(item.name)}`);
+      try { item.delete(); } catch { /* leave it */ }
+      continue;
+    }
+    const name = freeName(safeName(item.name), taken);
+    try { await item.move(new File(shelf(), name)); taken.push(name); moved++; } catch (e) { console.warn('inbox', e); }
+  }
+  return moved;
+}
+
+/** How a scan went: done, couldn't look in the folder, or refused because the saved library couldn't be read. */
+export type ScanOutcome = 'ok' | 'failed' | 'unreadable';
+
+let running: Promise<ScanOutcome> | null = null;
+let again = false;
+let againFresh = false;
+
+/**
+ * Matches the library to the folder. Safe to call often: calls during a scan fold into one more scan after it.
+ * `fresh` re-reads every file's tags (Settings > Rebuild library), keeping each book's place and bookmarks.
+ */
+export function scan(fresh = false): Promise<ScanOutcome> {
+  if (running) {
+    again = true;
+    againFresh ||= fresh;
+    return running;
+  }
+  running = (async () => {
+    let outcome: ScanOutcome;
+    do {
+      again = false;
+      outcome = await scanOnce(fresh);
+      fresh = againFresh;
+      againFresh = false;
+    } while (again);
+    return outcome;
+  })().finally(() => { running = null; setProgress({ checked: true }); });
+  return running;
+}
+
+const BATCH = 25;
+
+async function scanOnce(fresh: boolean): Promise<ScanOutcome> {
+  // Never on the strength of an empty stand-in: every file would look new and lose its place and bookmarks.
+  if (libraryUnreadable()) return 'unreadable';
+  try { await emptyInbox(); } catch (e) { console.warn('inbox', e); }
+  let files: { found: Found; file: File }[];
+  try {
+    files = listAll(shelf());
+  } catch (e) {
+    console.warn('scan list', e);
+    setProgress({ error: "Couldn't look in Spokeshelf's folder just now. Your books are still there; try again in a moment." });
+    return 'failed'; // a folder that can't be listed is not an empty folder
+  }
+  const byPath = new Map(files.map(f => [f.found.file, f.file]));
+  const tracks = getData().tracks;
+  const r = reconcile(tracks, files.map(f => f.found));
+  const old = new Map(tracks.map(t => [t.id, t]));
+
+  // Moved (same name and size, new folder): kept as the same file unless its tags, once read, say it is another
+  // recording, so a different book that happens to share a file name never inherits a place (43m).
+  const put: Track[] = [];
+  for (const m of r.moved) {
+    const was = old.get(m.known.id)!;
+    const file = byPath.get(m.found.file);
+    let row: Track | null = null;
+    try { row = file ? await readRow(file, m.found.file, keep(was)) : null; } catch (e) { console.warn('move check', e); }
+    if (!row || row.tagsOk === false) put.push({ ...was, file: m.found.file, size: m.found.size });
+    else if (sameRecording(row, was)) put.push(row);
+    else { r.gone.push(m.known); r.added.push(m.found); }
+  }
+  // A rename matched only by size counts as the same file once its tags agree; otherwise the old file is gone and this
+  // one is new, so an unrelated file never inherits someone else's place or bookmarks.
+  for (const m of r.maybe) {
+    const was = old.get(m.known.id)!;
+    const file = byPath.get(m.found.file);
+    let row: Track | null = null;
+    try { row = file ? await readRow(file, m.found.file, keep(was)) : null; } catch (e) { console.warn('rename check', e); }
+    if (row && sameRecording(row, was)) put.push(row);
+    else { r.gone.push(m.known); r.added.push(m.found); }
+  }
+  const toRead: { path: string; base: Partial<Track> }[] = [
+    ...r.added.map(f => ({ path: f.file, base: {} })),
+    ...r.changed.map(c => ({ path: c.found.file, base: keep(old.get(c.known.id)!) })),
+    // Every file on Rebuild; otherwise only those whose tags couldn't be read last time.
+    ...r.same.filter(k => fresh || old.get(k.id)!.tagsOk === false).map(k => ({ path: k.file, base: keep(old.get(k.id)!) })),
+  ];
+  const reread = new Set(toRead.map(x => x.base.id).filter((id): id is string => !!id));
+  const changedIds = new Set(r.changed.map(c => c.known.id));
+  try {
+    applyScan(put, r.gone.map(k => k.id));
+  } catch (e) {
+    console.warn('scan save', e);
+    setProgress({ busy: false, error: e instanceof Error ? e.message : 'Some files could not be added. Try again.' });
+    return 'failed';
+  }
+  if (!toRead.length) { setProgress({ busy: false, error: null }); return 'ok'; }
+
+  setProgress({ busy: true, done: 0, total: toRead.length, error: null });
+  let batch: Track[] = [];
+  try {
+    for (let i = 0; i < toRead.length; i++) {
+      const { path, base } = toRead[i];
+      const file = byPath.get(path) ?? byPath.get(old.get(base.id ?? '')?.file ?? '');
+      let row = file ? await readRow(file, path, base) : null;
+      // Same path, but another recording (another length, or tags that share nothing with the old file's): the file
+      // was replaced by a different one, so it starts fresh and the old file's place and bookmarks go with the old
+      // file (43m). A tag edit keeps the length and some of the tags.
+      const was = base.id ? old.get(base.id) : undefined;
+      if (row && was && changedIds.has(was.id) && replacedRecording(was, row)) {
+        row = { ...row, id: newId(), addedAt: Date.now() };
+        if (getData().tracks.some(t => t.id === was.id)) applyScan([row], [was.id]);
+        row = null;
+      }
+      if (row) batch.push(row);
+      if (batch.length >= BATCH || i === toRead.length - 1) {
+        applyScan(freshen(batch, getData().tracks, reread), []); // the library fills in as it goes
+        batch = [];
+        setProgress({ done: i + 1 });
+      }
+    }
+    setProgress({ busy: false });
+    return 'ok';
+  } catch (e) {
+    console.warn('scan', e);
+    setProgress({ busy: false, error: e instanceof Error ? e.message : 'Some files could not be added. Try again.' });
+    return 'failed';
+  }
+}
+
+/** What a re-read keeps from the old row: who it is (so its place and bookmarks stay) and when it came. */
+const keep = (t: Track): Partial<Track> => ({ id: t.id, addedAt: t.addedAt, duration: t.duration }); // a learned length survives tags without one
+
+/** Removes cover pictures no file uses any more. */
+export function tidyCovers() {
+  // Not while a scan runs: covers it has just saved belong to files it hasn't stored yet.
+  if (libraryUnreadable() || running) return;
+  // Rule 43dh: a saved row that couldn't be read may be the one using a cover, so with any doubt nothing is deleted.
+  if (loadProblem() > 0) { console.warn(`tidy covers skipped: ${loadProblem()} saved item(s) couldn't be read, so a cover in use can't be told apart`); return; }
+  const used = new Set(getData().tracks.map(t => t.art).filter(Boolean));
+  try {
+    const dir = covers();
+    if (!dir.exists) return;
+    // One stuck file must not stop the rest: each is tried on its own, and the next tidy tries it again.
+    for (const item of dir.list()) if (item instanceof File && !used.has(item.name)) { try { item.delete(); } catch (e) { console.warn('tidy cover', item.name, e); } }
+  } catch (e) { console.warn('tidy covers', e); }
+}
+
+const AUDIO_TYPES = ['public.audio', 'public.mp3', 'public.mpeg-4-audio', 'com.apple.m4a-audio', 'com.apple.protected-mpeg-4-audio',
+  'com.audible.aa-audiobook', 'org.xiph.flac', 'com.microsoft.waveform-audio', 'public.aiff-audio'];
+
+/**
+ * The Files app picker. Picked files are copied into Spokeshelf's own folder (the original stays where it was), then
+ * scanned. Returns how many were added and, in plain words, any that weren't and why.
+ */
+let importing: Promise<unknown> = Promise.resolve();
+export async function importFromFiles(): Promise<Imported> {
+  const picked = await pickAudio();
+  if (!picked?.length) return { added: 0, skipped: [], scanned: 'ok' };
+  // One import at a time: they share the hidden folder and the names they pick, so a second waits for the first.
+  const run = importing.then(() => copyIn(picked));
+  importing = run.catch(() => undefined);
+  return run;
+}
+
+export type Imported = { added: number; skipped: string[]; scanned: ScanOutcome };
+
+export const PICKER_FAILED = "The Files app couldn't open just now. Nothing was imported. Try again in a moment.";
+type NativePicker = { pickFileAsync?: (o: object) => Promise<{ uri: string } | { uri: string }[]> };
+
+/**
+ * The Files picker, asked directly: Expo's File.pickFileAsync turns every failure into "cancelled", so a picker that
+ * never opened would look like the listener changed their mind. Null only when they really cancelled.
+ */
+// Rule 43ce: one picker at a time. A second tap while it is open does nothing; every outcome lets the next one open.
+let picking = false;
+export async function pickAudio(native: NativePicker | null = requireOptionalNativeModule<NativePicker>('FileSystem')): Promise<File[] | null> {
+  if (picking) return null;
+  picking = true;
+  try { return await pickOnce(native); } finally { picking = false; }
+}
+
+async function pickOnce(native: NativePicker | null): Promise<File[] | null> {
+  if (!native?.pickFileAsync) {
+    const r = await File.pickFileAsync({ multipleFiles: true, mimeTypes: AUDIO_TYPES });
+    return r.canceled || !r.result ? null : (Array.isArray(r.result) ? r.result : [r.result]);
+  }
+  try {
+    const r = await native.pickFileAsync({ multipleFiles: true, mimeTypes: AUDIO_TYPES });
+    const list = Array.isArray(r) ? r : r ? [r] : [];
+    return list.length ? list.map(x => new File(x.uri)) : null;
+  } catch (e) {
+    const err = e as { code?: string; message?: string };
+    if (err?.code === 'ERR_FILE_PICKING_CANCELLED' || /cancel/i.test(err?.message ?? '')) return null;
+    console.warn('picker', e);
+    throw new Error(PICKER_FAILED);
+  }
+}
+
+/** Picked files sorted into books: `folder` is the album name the book's folder takes, or null for a loose file. */
+type Pile = { files: File[]; album: string | null; loose: boolean };
+
+/**
+ * Several picked files sorted into books (41y): files sharing an album tag are one book (two m4b volumes of one book
+ * included); a file whose album no other file shares is a book on its own. Untagged files are one book, unless each
+ * is a whole book already (every one an m4b, or every one with chapters of its own): then each is loose.
+ */
+async function sortIntoBooks(files: File[]): Promise<Pile[]> {
+  if (files.length === 1) return [{ files, album: null, loose: true }];
+  const tagged = new Map<string, { files: File[]; album: string }>();
+  const untagged: { f: File; whole: boolean }[] = [];
+  for (const f of files) {
+    let handle: ReturnType<File['open']> | null = null;
+    let album: string | null = null, chapters = 0;
+    try { handle = f.open(); const t = await readTags(handle, f.name); album = t.album; chapters = t.chapters.length; }
+    catch { /* unreadable here: treated as untagged */ } finally { try { handle?.close(); } catch { /* closed */ } }
+    const k = album ? sortKey(album) : '';
+    if (!k) { untagged.push({ f, whole: extOf(f.name) === 'm4b' || chapters > 1 }); continue; }
+    const g = tagged.get(k);
+    if (g) g.files.push(f); else tagged.set(k, { files: [f], album: album! });
+  }
+  const piles: Pile[] = [...tagged.values()].map(g => ({ files: g.files, album: g.album, loose: g.files.length === 1 }));
+  if (untagged.length) {
+    if (untagged.length === 1 || untagged.every(u => u.whole)) for (const u of untagged) piles.push({ files: [u.f], album: null, loose: true });
+    else piles.push({ files: untagged.map(u => u.f), album: null, loose: false });
+  }
+  return piles;
+}
+
+async function copyIn(result: File[]): Promise<Imported> {
+  // Each copy goes into a hidden folder the scan never reads and is moved into place only once complete, so a
+  // half-copied file is never listed, and a copy that fails (a full phone) is reported, not counted.
+  const incoming = new Directory(shelf(), '.incoming');
+  try { if (incoming.exists) incoming.delete(); } catch { /* leftovers from a closed app; the copy below still works */ }
+  incoming.create({ intermediates: true, idempotent: true });
+  const rootNames = shelf().list().map(i => i.name);
+  const skipped: string[] = [];
+  // Copy-protected files are refused before copying: no app but Audible or Apple Music can ever play them (6, 9).
+  const audio = result.filter(f => {
+    const k = kindOf(f.name);
+    if (k === 'playable' || k === 'unplayable') return true;
+    skipped.push(k === 'protected' ? `${f.name}: ${whyNot(f.name)}` : `${f.name}: not an audio file`);
+    return false;
+  });
+  // Each book gets a folder of its own; a file that is a whole book on its own stays loose in the top folder.
+  const piles = audio.length ? await sortIntoBooks(audio) : [];
+  const copied: { part: File; name: string; folder: string | null }[] = [];
+  let added = 0;
+  try {
+    for (const [n, pile] of piles.entries()) {
+      const folder = pile.loose ? null : bookFolder(pile.album, pile.files.map(f => f.name), rootNames);
+      if (folder) rootNames.push(folder);
+      const taken = folder ? [] : rootNames;
+      const holding = new Directory(incoming, String(n)); // two books may share a file name ("01.mp3")
+      holding.create({ intermediates: true, idempotent: true });
+      for (const f of pile.files) {
+        const name = freeName(safeName(f.name), taken);
+        const part = new File(holding, name);
+        try {
+          await f.copy(part);
+          taken.push(name);
+          copied.push({ part, name, folder });
+        } catch (e) {
+          console.warn('import', e);
+          try { if (part.exists) part.delete(); } catch { /* cleared at the next import */ }
+          skipped.push(`${f.name}: couldn't be copied (the phone may be full)`);
+        }
+      }
+    }
+    // Moved into place only once every copy is complete, so a book never shows up with half its parts.
+    for (const { part, name, folder } of copied) {
+      try {
+        const dest = folder ? new Directory(shelf(), folder) : shelf();
+        if (folder) dest.create({ intermediates: true, idempotent: true });
+        await part.move(new File(dest, name)); added++;
+      } catch (e) {
+        console.warn('import move', e);
+        skipped.push(`${name}: couldn't be copied (the phone may be full)`);
+      }
+    }
+  } finally {
+    try { incoming.delete(); } catch { /* cleared at the next import */ }
+  }
+  const scanned = added ? await scan() : 'ok';
+  return { added, skipped, scanned };
+}
+
+/**
+ * A file opened in Spokeshelf from another app or the Files app ("Open in", "Share"). One already in Spokeshelf's
+ * own folder (iOS's Documents/Inbox copy) is moved in by the scan; one opened where it lies is copied in like a picked
+ * file, and the original stays where it was. Says in plain words how it went.
+ */
+export async function importOpened(uri: string): Promise<void> {
+  try {
+    if (uri.startsWith(shelf().uri)) { await scan(); return; }
+    const run = importing.then(() => copyIn([new File(uri)]));
+    importing = run.catch(() => undefined);
+    const r = await run;
+    if (r.skipped.length) setFlash(r.skipped.join('\n'));
+    else if (r.added) setFlash(r.scanned === 'ok' ? 'Book added.' : "Book copied in. It will show once Spokeshelf can read its folder again.");
+  } catch (e) {
+    console.warn('open in', e);
+    setFlash("Couldn't bring that file in. Try Import in Spokeshelf, or copy it into Spokeshelf's folder in the Files app.");
+  }
+}
+
+export const BOOK_CHANGED = 'This book changed while you were deciding (a file in it was replaced or moved), so nothing was deleted. Look at it again, then delete it if you still want to.';
+export const CANT_CHECK = "Spokeshelf couldn't check this book's files just now, so nothing was deleted. Try again in a moment.";
+
+/** The file on disk is still the very one the library row describes: same size and, when known, same last change. */
+const isFileOf = (f: File, t: Track) => f.exists && (f.size ?? -1) === t.size && (t.mtime == null || f.modificationTime == null || f.modificationTime === t.mtime);
+
+/**
+ * Deletes a book's files from the phone (the user confirmed), and its folders once nothing else is left in them; the
+ * scan then removes it everywhere. Only the files the user saw are deleted: the folder is checked first, and every
+ * file is checked again right before it goes, so a book swapped in at the same path is never deleted in its place.
+ * Throws in plain words if anything changed (nothing deleted) or a file couldn't be deleted.
+ */
+export async function deleteBookFiles(b: Book): Promise<ScanOutcome> {
+  const checked = await scan();
+  if (checked !== 'ok') throw new Error(CANT_CHECK);
+  const now = new Map(getData().tracks.map(t => [t.id, t]));
+  const same = b.parts.every(t => { const n = now.get(t.id); return !!n && n.file === t.file && n.size === t.size && (n.mtime ?? null) === (t.mtime ?? null); });
+  if (!same) throw new Error(BOOK_CHANGED);
+  let failed = 0, changed = 0;
+  for (const t of b.parts) {
+    try {
+      const f = new File(shelf(), ...t.file.split('/'));
+      if (!f.exists) continue;
+      // Size, last change, tags and the recording's own bytes, all checked again right before it goes.
+      if (!(await stillTheSame(f, t))) { changed++; continue; }
+      f.delete();
+    } catch (e) { console.warn('delete', e); failed++; }
+  }
+  // The book's folder (and an emptied CD folder inside it) goes too, but only when empty: never a user's other files.
+  const depth = b.key.split('/').length;
+  for (const t of b.parts) {
+    const dirs = t.file.split('/').slice(0, -1);
+    for (let n = dirs.length; n >= depth && n > 0; n--) {
+      try { const d = new Directory(shelf(), ...dirs.slice(0, n)); if (d.exists && !d.list().length) d.delete(); } catch { /* kept */ }
+    }
+  }
+  const out = await scan();
+  if (changed) throw new Error(`${changed === 1 ? 'One file' : `${changed} files`} of this book changed just now and ${changed === 1 ? 'was' : 'were'} kept. Look at the book again, then delete it if you still want to.`);
+  if (failed) throw new Error(`${failed === 1 ? 'One file' : `${failed} files`} of this book couldn't be deleted. Try again, or delete it in the Files app.`);
+  return out;
+}
+
+/** Re-scans when anything in the books folder changes (Finder copying in a book, the Files app renaming). */
+export function watchFolder(): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const sub = shelf().watch(() => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => { void scan(); }, 1500); // a copy of 300 files is many events; wait for it to settle
+    });
+    return () => { if (timer) clearTimeout(timer); sub.remove(); };
+  } catch (e) {
+    console.warn('watch', e);
+    return () => {};
+  }
+}
+
+/** The address of a book's saved cover picture, for the screens. */
+export const coverUri = (art: string | null): string | null => (art ? new File(covers(), art).uri : null);
