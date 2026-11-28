@@ -211,7 +211,10 @@ export async function refresh() {
       if (cached === '1' && seen === changes && iap && !nativeBroken && state.status !== 'owned') set({ status: 'owned' });
     }
   }
+  // A question that gets no answer is taken back, so it never overtakes an older question that did get one.
+  const unasked = () => { if (changes === seen) changes--; };
   if (!(await connect())) {
+    unasked();
     if (state.status === 'checking') set({ status: 'free' });
     if (!iap || nativeBroken) {
       // Only this phone's view changes: the remembered purchase stays in the keychain for a proper build.
@@ -221,26 +224,34 @@ export async function refresh() {
     else {
       if (keychainFailed && state.status !== 'owned') set({ error: CHECK_FAILED });
       // Rule 40z: the store was out of reach (no signal); ask again in a minute while the app stays open.
-      if (!retryTimer) retryTimer = setTimeout(() => { retryTimer = null; void refresh(); }, 60_000);
+      retrySoon();
     }
     return;
   }
   const yes = await owns();
+  if (yes === null) {
+    // Rule 40z/40b/43fc: connected, but no answer (or none in time). Ask again in a minute even when a newer check
+    // overtook this one, so a paid user is never left locked for the session because every check ran out of time.
+    unasked();
+    retrySoon();
+    if (state.status === 'checking') set({ status: 'free', error: keychainFailed ? CHECK_FAILED : state.error });
+    return;
+  }
   // Rule 41b: an answer to an older question never overrules a newer one, a "yes" no more than a "no".
   if (seen !== changes) return;
-  // Rule 40z/40b: connected, but the purchase list couldn't be read; ask again in a minute. A real answer ends that.
-  if (yes === null) { if (!retryTimer) retryTimer = setTimeout(() => { retryTimer = null; void refresh(); }, 60_000); }
-  else {
-    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
-    if (state.error === CHECK_FAILED) set({ error: null }); // rule 43ch: Apple answered, so the purchase was checked
-  }
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+  if (state.error === CHECK_FAILED) set({ error: null }); // rule 43ch: Apple answered, so the purchase was checked
   if (yes) return void grant();
   // Ask to Buy declined (or left to lapse): Apple answered "not owned", so the wait is over and Buy works again.
   if (yes === false && state.status === 'waiting') return set({ status: 'free', error: null });
   if (yes === false && state.status === 'owned') {
     // A refund or revoked family share removes it from the list: only then do we lock again.
     void revoke();
-  } else if (state.status === 'checking') set({ status: 'free', error: yes === null && keychainFailed ? CHECK_FAILED : state.error });
+  } else if (state.status === 'checking') set({ status: 'free' });
+}
+
+function retrySoon() {
+  if (!retryTimer) retryTimer = setTimeout(() => { retryTimer = null; void refresh(); }, 60_000);
 }
 
 // One shared connection attempt: buy, restore and the price all wait for it. A failed attempt can be retried.
@@ -277,7 +288,7 @@ function listen(kit: typeof IAP): boolean {
   listening = true;
   // Rule 40z: a purchase approved, refunded or restored elsewhere shows when the app comes back to the front.
   AppState.addEventListener('change', s => {
-    if (s === 'active') { void refresh(); void loadPrice(); } // the price too: Apple's can change while the app sleeps
+    if (s === 'active') { void refresh(); void loadPrice(); restoreBackOnScreen(); } // the price too: Apple's can change while the app sleeps
   });
   return true;
 }
@@ -329,9 +340,12 @@ export async function loadPrice() {
   const failed = () => { if (ask === priceAsk && !state.price) set({ product: 'failed' }); };
   if (!(await connect()) || !iap) return failed();
   try {
-    const found = ((await iap.fetchProducts({ skus: [SKU], type: 'in-app' })) ?? []) as { id: string; displayPrice: string }[];
+    const kit = iap;
+    // Rule 43fc: a price lookup that never answers ends in the retry button, never "getting the price" for good.
+    const found = await limited<unknown>(() => kit.fetchProducts({ skus: [SKU], type: 'in-app' }), 'late' as const, STORE_MS);
     if (ask !== priceAsk) return;
-    const p = found.find(f => f.id === SKU);
+    if (found === 'late') return failed();
+    const p = ((found ?? []) as { id: string; displayPrice: string }[]).find(f => f.id === SKU);
     set(p ? { price: p.displayPrice, product: 'ready' } : { price: null, product: 'failed' });
   } catch {
     failed();
