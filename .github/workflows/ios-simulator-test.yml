@@ -1,5 +1,5 @@
 # Robot run of the real Spokeshelf on a simulated iPhone: builds the app for the simulator and taps through the
-# first run, adding money out and money in, the quarter totals, Export, Pro's locked state, Settings and Privacy (e2e/).
+# first run, a book folder found and played, the 5-minute sleep timer stopping play in the background, the place kept after a restart, Pro's locked state and Delete (e2e/).
 # By itself:  gh workflow run ios-simulator-test.yml
 # It is also the first job of ios-testflight.yml: nothing is signed or sent to TestFlight unless this passed.
 # Method: App Pipeline/PLAYBOOK-qa.md.
@@ -12,7 +12,7 @@ on:
 jobs:
   robot:
     runs-on: xcode-27
-    timeout-minutes: 35  # paid Mac minutes: measured runs 5-21 min; a hung run stops here
+    timeout-minutes: 50  # paid Mac minutes: runs 5-21 min plus the 7-minute sleep-timer watch; a hung run stops here
     env:
       CI: "1"
     steps:
