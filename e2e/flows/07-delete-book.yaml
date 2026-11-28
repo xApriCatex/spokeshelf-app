@@ -13,7 +13,7 @@ name: Deleting a book removes it
     timeout: 10000
 - tapOn: "Delete from iPhone…"
 - extendedWaitUntil:
-    visible: "Delete \"Harbour Lights\"\?"
+    visible: 'Delete "Harbour Lights".'
     timeout: 10000
 - tapOn: "Delete"
 - extendedWaitUntil:
