@@ -173,8 +173,12 @@ for F in $FLOWS; do
       echo "Timer set $(python3 -c "import time, sys; print(round(time.time() - float(sys.argv[1]), 1))" "$T0") s before the first sample"
       : > "$OUT/sleep-samples.txt"
       for _ in $(seq 1 43); do
+        # The clock is read on both sides of the place: on a busy Mac one read has taken 20-40 s, and a time taken only
+        # before it made an on-time stop look 30 s early (run 46173138341).
         T=$(python3 -c "import time, sys; print(round(time.time() - float(sys.argv[1]), 1))" "$T0")
-        echo "$T $(place)" >> "$OUT/sleep-samples.txt"
+        AT="$(place)"
+        T2=$(python3 -c "import time, sys; print(round(time.time() - float(sys.argv[1]), 1))" "$T0")
+        echo "$T $AT $T2" >> "$OUT/sleep-samples.txt"
         sleep 10
       done
       cat "$OUT/sleep-samples.txt" | tr '\n' ' '; echo
