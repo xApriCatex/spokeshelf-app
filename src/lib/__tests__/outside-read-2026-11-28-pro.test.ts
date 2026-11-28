@@ -40,7 +40,7 @@ test('a Restore whose sync never answers is given up on after a minute and the b
   const r = pro.restore();
   await settle();
   expect(pro._state().busy).toBe(true);
-  await settle(pro.60_000);
+  await settle(60_000);
   await expect(r).resolves.toBe('failed');
   expect(pro._state().busy).toBe(false);
 });
