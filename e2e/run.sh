@@ -141,7 +141,15 @@ for F in $FLOWS; do
     03-*)
       # The proof the listing leans on: watched from outside the app for 7 minutes while it is in the background.
       echo "Watching the saved place for 7 minutes with the app in the background..."
-      T0=$(python3 -c "import time; print(time.time())")
+      # The clock starts when the screen first said "5 min left" (the screenshot is taken right then), not when the
+      # flow finished: the first run measured from the flow's end and its stop landed at 282 s, near the window's edge.
+      SHOT="$(find "$OUT/03-sleep-timer-set" -name '05-sleep-timer-set.png' | head -1)"
+      if [ -n "$SHOT" ]; then
+        T0=$(python3 -c "import os, sys; print(os.path.getmtime(sys.argv[1]))" "$SHOT")
+      else
+        T0=$(python3 -c "import time; print(time.time())"); echo "No 5-minute screenshot: the clock starts late, at the flow's end"
+      fi
+      echo "Timer set $(python3 -c "import time, sys; print(round(time.time() - float(sys.argv[1]), 1))" "$T0") s before the first sample"
       : > "$OUT/sleep-samples.txt"
       for _ in $(seq 1 43); do
         T=$(python3 -c "import time, sys; print(round(time.time() - float(sys.argv[1]), 1))" "$T0")
