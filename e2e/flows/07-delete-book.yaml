@@ -1,0 +1,22 @@
+# Delete from iPhone, asked first: the book's file goes and the library is empty again.
+# run.sh then checks the audio file is gone from Spokeshelf's folder and the database holds no book.
+appId: app.spokeshelf
+name: Deleting a book removes it
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "More for Harbour Lights"
+    timeout: 60000
+- tapOn: "More for Harbour Lights"
+- extendedWaitUntil:
+    visible: "Delete from iPhone…"
+    timeout: 10000
+- tapOn: "Delete from iPhone…"
+- extendedWaitUntil:
+    visible: "Delete \"Harbour Lights\"\?"
+    timeout: 10000
+- tapOn: "Delete"
+- extendedWaitUntil:
+    visible: "No books yet"
+    timeout: 20000
+- takeScreenshot: 10-after-delete

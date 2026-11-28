@@ -1,0 +1,29 @@
+# A book folder copied into Spokeshelf's folder (as from the Files app or a computer) is found at the next launch,
+# opens to its own page, and plays. run.sh then checks the app saved a place that moves.
+appId: app.spokeshelf
+name: A copied book is found and plays
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "Harbour Lights, by Unknown author.*"
+    timeout: 60000
+- assertVisible: "Not started"
+- takeScreenshot: 02-library-with-book
+- tapOn: "Harbour Lights, by Unknown author.*"
+- extendedWaitUntil:
+    visible: "Play"
+    timeout: 15000
+- assertVisible: "Harbour Lights"
+- assertVisible: "Unknown author"
+- takeScreenshot: 03-book
+- tapOn: "Play"
+# The player opens with the book playing: the big button now says Pause.
+- extendedWaitUntil:
+    visible: "Pause"
+    timeout: 20000
+- assertVisible: "Sleep"
+- assertVisible: "Back 15 seconds"
+- assertVisible: "Forward 30 seconds"
+- waitForAnimationToEnd:
+    timeout: 5000
+- takeScreenshot: 04-playing

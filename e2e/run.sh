@@ -1,0 +1,188 @@
+#!/bin/bash
+# Robot run of the real Spokeshelf on a simulated iPhone (App Pipeline/PLAYBOOK-qa.md).
+#   e2e/run.sh <path to the built .app> [output folder]
+# Needs: Xcode, Maestro on PATH, python3 with Pillow.
+set -uo pipefail
+RUN_STARTED="$(date '+%Y-%m-%d %H:%M:%S')"  # the app log is read from here, however long the run takes
+APP="$1"
+OUT="${2:-e2e-out}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+BUNDLE=app.spokeshelf
+BOOK="Harbour Lights"
+# Nothing from an earlier run may be measured as if it were this one's.
+rm -rf "$OUT"
+mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
+touch "$OUT/.started"
+export MAESTRO_CLI_NO_ANALYTICS=1
+export MAESTRO_DISABLE_UPDATE_CHECK=true
+export MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true
+export MAESTRO_DRIVER_STARTUP_TIMEOUT=240000
+
+# The newest iOS the Mac has, on a large ordinary iPhone.
+UDID=$(xcrun simctl list devices available -j | python3 -c '
+import json, re, sys
+d = json.load(sys.stdin)["devices"]
+best = None
+for runtime, devs in d.items():
+    m = re.search(r"iOS-(\d+)-(\d+)", runtime)
+    if not m:
+        continue
+    ver = (int(m.group(1)), int(m.group(2)))
+    for x in devs:
+        n = x["name"]
+        if not n.startswith("iPhone"):
+            continue
+        rank = (ver, "Pro Max" in n, "Pro" in n, n)
+        if best is None or rank > best[0]:
+            best = (rank, x["udid"], n, runtime)
+if not best:
+    sys.exit("no iPhone simulator on this Mac")
+print(best[1])
+print(best[2], best[3], file=sys.stderr)
+')
+test -n "$UDID" || exit 1
+echo "Simulator: $UDID"
+xcrun simctl shutdown "$UDID" 2>/dev/null || true
+PREFS="$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/Preferences/com.apple.Preferences"
+for K in KeyboardAutocorrection KeyboardCheckSpelling KeyboardPrediction KeyboardShowPredictionBar KeyboardInlinePredictions; do
+  defaults write "$PREFS" "$K" -bool NO
+done
+xcrun simctl boot "$UDID" 2>/dev/null || true
+xcrun simctl bootstatus "$UDID" -b | tail -2
+xcrun simctl install "$UDID" "$APP" || exit 1
+NAME="$(basename "$APP" .app)"
+
+container() { xcrun simctl get_app_container "$UDID" "$BUNDLE" data 2>/dev/null; }
+# The app's own database, read directly: the screen saying something is not proof that anything was stored.
+db() { local DATA; DATA="$(container)" || return 1; find "$DATA" -name spokeshelf.db -type f 2>/dev/null | head -1; }
+sql() { local FILE; FILE="$(db)"; [ -n "$FILE" ] && sqlite3 -readonly "$FILE" "$1" 2>&1 | tr '\n' ';'; }
+# check_rows <what> <expected output> <sql>
+check_rows() {
+  local GOT=""
+  for _ in $(seq 1 10); do
+    GOT="$(sql "$3")"
+    if [ "$GOT" = "$2" ]; then echo "Database: $1 (ok: $GOT)"; return 0; fi
+    sleep 2
+  done
+  echo "FAILED: the app's database $1: got '${GOT:-no database file}', needed '$2'."
+  return 1
+}
+# The saved place in the one book, in seconds (empty if none).
+place() { sql "select json_extract(json, '\$.at') from progress" | tr -d ';'; }
+
+# A book as a person would copy it in: one folder, one 9-minute audio file (a quiet tone, so the player has real
+# sound to play), straight into Spokeshelf's folder (On My iPhone > Spokeshelf). The app finds it at the next launch.
+make_book() {
+  local DATA DIR
+  DATA="$(container)" || { echo "FAILED: no app container to copy the book into"; return 1; }
+  DIR="$DATA/Documents/$BOOK"
+  mkdir -p "$DIR"
+  python3 - "$DIR/$BOOK.wav" <<'PY'
+import math, struct, sys, wave
+rate, secs = 8000, 540
+with wave.open(sys.argv[1], "wb") as w:
+    w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+    one = b"".join(struct.pack("<h", int(1500 * math.sin(2 * math.pi * 220 * i / rate))) for i in range(rate))
+    for _ in range(secs):
+        w.writeframes(one)
+PY
+  ls -l "$DIR"
+}
+
+# The checkers judge hand-made samples first, including ones that must fail (APP-CHECKLIST 43ad).
+python3 "$HERE/check_sleep.py" --selftest || { echo "ROBOT RUN FAILED: check_sleep.py misjudged its samples"; exit 1; }
+
+# The flows, in order (APP-CHECKLIST 43ag): every one must exist and run, and a flow file not in this list fails.
+FLOWS="01-first-run 02-book-found-and-play 03-sleep-timer-set 04-stopped-by-timer 05-place-after-restart 06-pro-locked 07-delete-book"
+FAILED=0
+STOPPED_AT=""
+for X in "$HERE"/flows/*.yaml; do
+  case " $FLOWS " in *" $(basename "$X" .yaml) "*) ;; *) echo "FAILED: flow $(basename "$X") is not in the list in run.sh"; FAILED=1 ;; esac
+done
+for F in $FLOWS; do
+  FLOW="$HERE/flows/$F.yaml"
+  echo "==== $F ===="
+  if [ ! -f "$FLOW" ]; then echo "FAILED: flow $F.yaml is missing"; FAILED=1; continue; fi
+  maestro --device "$UDID" test "$FLOW" \
+    --test-output-dir="$OUT/$F" --debug-output="$OUT/$F/debug" --flatten-debug-output \
+    --format=JUNIT --output="$OUT/$F.xml"
+  CODE=$?
+  if [ $CODE -ne 0 ]; then
+    FAILED=1
+    echo "FAILED: $F (exit $CODE)."
+    xcrun simctl io "$UDID" screenshot "$OUT/$F-at-failure.png" >/dev/null 2>&1 || true
+    python3 "$HERE/failure_report.py" "$OUT/$F" "$UDID" || true
+    PID="$(pgrep -f "\.app/$NAME\$" | head -1)"
+    if [ -n "$PID" ]; then
+      sample "$PID" 3 -file "$OUT/$F-where-the-app-stood.txt" 2>&1 | tail -2 || true
+    else
+      echo "The app was not running when the flow failed."
+    fi
+    # Every later flow needs the book playing from 02 and the timer from 03.
+    case "$F" in 01-*|02-*|03-*) break ;; esac
+    continue
+  fi
+  # What the app really stored after each flow.
+  case "$F" in
+    01-*)
+      check_rows "holds no books yet" "0|0;" "select (select count(*) from track), (select count(*) from progress)" || { FAILED=1; break; }
+      make_book || { FAILED=1; break; } ;;
+    02-*)
+      check_rows "found the copied book's one file" "1|$BOOK/$BOOK.wav;" "select count(*), max(file) from track" || { FAILED=1; break; }
+      # Playing: the saved place moves on its own (the app saves it every few seconds while playing).
+      A="$(place)"; sleep 12; B="$(place)"
+      echo "Saved place while playing: ${A:-none} s, then ${B:-none} s 12 s later"
+      if python3 -c "import sys; a, b = (float(x or -1) for x in sys.argv[1:]); sys.exit(0 if b > a + 3 else 1)" "$A" "$B"; then
+        echo "Playing: the saved place moves (ok)"
+      else
+        echo "FAILED: the saved place did not move while playing"; FAILED=1; break
+      fi ;;
+    03-*)
+      # The proof the listing leans on: watched from outside the app for 7 minutes while it is in the background.
+      echo "Watching the saved place for 7 minutes with the app in the background..."
+      T0=$(python3 -c "import time; print(time.time())")
+      : > "$OUT/sleep-samples.txt"
+      for _ in $(seq 1 43); do
+        T=$(python3 -c "import time, sys; print(round(time.time() - float(sys.argv[1]), 1))" "$T0")
+        echo "$T $(place)" >> "$OUT/sleep-samples.txt"
+        sleep 10
+      done
+      cat "$OUT/sleep-samples.txt" | tr '\n' ' '; echo
+      python3 "$HERE/check_sleep.py" "$OUT/sleep-samples.txt" || FAILED=1
+      if ! pgrep -f "\.app/$NAME\$" >/dev/null; then echo "FAILED: the app is no longer running after the sleep wait"; FAILED=1; fi ;;
+    04-*)
+      STOPPED_AT="$(place)"; echo "Place kept when the timer stopped play: $STOPPED_AT s"
+      [ -n "$STOPPED_AT" ] || { echo "FAILED: no saved place after the timer"; FAILED=1; } ;;
+    05-*)
+      # The very place kept when play stopped, after the app was closed and opened again.
+      check_rows "kept the place across a restart" "$STOPPED_AT;" "select json_extract(json, '\$.at') from progress" || FAILED=1 ;;
+    06-*)
+      # Looking at Pro changes nothing: the theme is still the free one.
+      check_rows "did not switch to a Pro theme" "0;" "select count(*) from setting where key = 'theme' and value like '%night%'" || FAILED=1 ;;
+    07-*)
+      check_rows "holds no book after Delete" "0;" "select count(*) from track" || FAILED=1
+      LEFT="$(find "$(container)/Documents" -name '*.wav' -type f 2>/dev/null)"
+      if [ -n "$LEFT" ]; then echo "FAILED: the book's file survived Delete: $LEFT"; FAILED=1
+      else echo "Files: the book's audio file is gone from Spokeshelf's folder (ok)"; fi ;;
+  esac
+done
+
+if ! xcrun simctl spawn "$UDID" log show --start "$RUN_STARTED" --style compact \
+  --predicate "processImagePath CONTAINS \"$NAME\"" > "$OUT/app.log" 2> "$OUT/app-log-errors.txt"; then
+  echo "FAILED: collecting the app's log failed: $(head -c 300 "$OUT/app-log-errors.txt")"; FAILED=1
+fi
+grep -n -i -E "fatal|exception|crash|sleep|audio" "$OUT/app.log" | tail -40 || true
+sleep 5
+CRASHES="$(find "$HOME/Library/Logs/DiagnosticReports" -type f -newer "$OUT/.started" -iname "*$NAME*" 2>/dev/null)"
+if [ -n "$CRASHES" ]; then
+  echo "The app CRASHED during the run:"; echo "$CRASHES"
+  FAILED=1
+  echo "$CRASHES" | while read -r C; do cp "$C" "$OUT"/ 2>/dev/null || true; done
+fi
+
+echo "==== screenshots ===="
+python3 "$HERE/check_shots.py" "$OUT" || FAILED=1
+xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
+if [ $FAILED -ne 0 ]; then echo "ROBOT RUN FAILED"; exit 1; fi
+echo "ROBOT RUN PASSED"

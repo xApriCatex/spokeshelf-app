@@ -1,0 +1,29 @@
+# Without Pro: Settings shows the Pro themes marked, and picking one opens the Pro page (what it adds, what stays
+# free, Restore) instead of changing the theme. Purchases cannot complete on the simulator, so nothing is bought.
+appId: app.spokeshelf
+name: Pro is offered, not forced
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "Settings"
+    timeout: 60000
+- tapOn: "Settings"
+- extendedWaitUntil:
+    visible: "Spokeshelf Pro.*"
+    timeout: 15000
+- assertVisible: "Skip buttons"
+- scrollUntilVisible:
+    element: "Night · Pro"
+    direction: DOWN
+    timeout: 15000
+- takeScreenshot: 08-settings
+- tapOn: "Night · Pro"
+- extendedWaitUntil:
+    visible: "What Pro adds"
+    timeout: 15000
+- assertVisible: "Free, with or without Pro"
+- scrollUntilVisible:
+    element: "Restore purchase"
+    direction: DOWN
+    timeout: 15000
+- takeScreenshot: 09-pro-locked

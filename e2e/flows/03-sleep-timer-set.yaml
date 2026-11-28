@@ -1,0 +1,20 @@
+# The sleep timer set to 5 minutes from the player, then the app sent to the background while it plays (the
+# simulator's nearest thing to locking the phone: in both the app is no longer on screen and iOS may hold it back).
+# run.sh then watches the app's saved place for 7 minutes: it must keep moving, stop by itself at about 5 minutes,
+# and stay stopped (check_sleep.py).
+appId: app.spokeshelf
+name: Sleep timer set, app in the background
+---
+- assertVisible: "Pause"
+- tapOn: "Sleep"
+- extendedWaitUntil:
+    visible: "In 5 minutes"
+    timeout: 10000
+- assertVisible: "In 60 minutes"
+- tapOn: "In 5 minutes"
+- extendedWaitUntil:
+    visible: "5 min left"
+    timeout: 10000
+- assertVisible: "Pause"
+- takeScreenshot: 05-sleep-timer-set
+- pressKey: Home

@@ -1,0 +1,16 @@
+# The app closed and opened again: the book is on the Listening shelf and its page offers Resume at its place.
+# run.sh then checks the saved place is exactly the one kept when the timer stopped play.
+appId: app.spokeshelf
+name: The place is kept after a restart
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "Harbour Lights, by Unknown author, .* left.*"
+    timeout: 60000
+- assertVisible: "Listening"
+- tapOn: "Harbour Lights, by Unknown author.*"
+- extendedWaitUntil:
+    visible: "Resume"
+    timeout: 15000
+- assertVisible: ".*% through"
+- takeScreenshot: 07-place-after-restart

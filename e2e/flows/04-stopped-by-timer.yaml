@@ -1,0 +1,13 @@
+# Back to the app after the timer ran out in the background: the book is paused and the timer is gone.
+appId: app.spokeshelf
+name: The timer stopped play
+---
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    visible: "Play"
+    timeout: 30000
+- assertNotVisible: "Pause"
+- assertVisible: "Sleep"
+- assertNotVisible: ".*min left"
+- takeScreenshot: 06-stopped-by-timer

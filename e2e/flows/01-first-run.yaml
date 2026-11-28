@@ -1,0 +1,16 @@
+# First launch from nothing: the empty library says what Spokeshelf plays and how to bring books in.
+# run.sh then checks the app's own database holds no books, and copies a book folder into Spokeshelf's folder.
+appId: app.spokeshelf
+name: First run shows an empty library
+---
+- launchApp:
+    clearState: true
+    clearKeychain: true
+- extendedWaitUntil:
+    visible: "No books yet"
+    timeout: 120000
+- assertVisible: "Library"
+- assertVisible: "Import from Files"
+- assertVisible: "Import books from Files"
+- assertVisible: "Settings"
+- takeScreenshot: 01-empty-library
