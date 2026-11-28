@@ -175,3 +175,31 @@ test('a Restore that unlocks Pro but whose save outlasts the minute still says "
   await expect(r).resolves.toBe('restored');
   expect(pro.isPro()).toBe(true);
 });
+
+// Codex's third read (2026-11-28): the Restore message must match what Apple said, not just whether Pro is on.
+test('a Restore that gets no answer while Pro was already on says "couldn\'t check", never "found"', async () => {
+  phone().iap.owned = true;
+  const { pro, kit } = open();
+  void pro.startPro();
+  await settle();
+  expect(pro.isPro()).toBe(true);
+  kit.restorePurchases = () => new Promise(() => {});
+  const r = pro.restore();
+  await settle(61_000);
+  await expect(r).resolves.toBe('failed');
+});
+
+test('a purchase approved while Restore saves a refund ends in "Pro is on", not "No purchase found"', async () => {
+  phone().iap.owned = true;
+  const { pro } = open();
+  void pro.startPro();
+  await settle();
+  phone().iap.owned = false; // refunded
+  phone().keychainStallMs = 30_000;
+  const r = pro.restore();
+  await settle(1000);
+  phone().iap.onPurchase?.({ productId: SKU, purchaseState: 'purchased' });
+  await settle(20_000);
+  expect(pro.isPro()).toBe(true);
+  await expect(r).resolves.toBe('restored');
+});
