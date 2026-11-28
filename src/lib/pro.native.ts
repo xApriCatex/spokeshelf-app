@@ -54,8 +54,12 @@ export function isPro() {
   return state.status === 'owned';
 }
 
+/** Bumped only when access itself changes (grant or revoke), not by questions. */
+let decided = 0;
+
 function grant() {
   changes++;
+  decided++;
   set({ status: 'owned', busy: false, error: null });
   return remember('1');
 }
@@ -63,6 +67,7 @@ function grant() {
 /** Apple answered "not owned" while Pro was on (a refund, a family share taken back): Pro locks, here and on restart. */
 function revoke() {
   changes++;
+  decided++;
   set({ status: 'free' });
   return remember('0');
 }
@@ -99,7 +104,9 @@ async function writeCopies() {
       if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
       const tmp = new File(dir, `pro-cache-${d.rev}-${++tmpCount}.tmp`);
       if (!(await limited(async () => { await tmp.write(encode(d)); return true; }, false, FILE_MS))) throw new Error('pro cache write timed out');
-      await tmp.move(cacheFile(), { overwrite: true });
+      // The rename gets its own limit too, so a stalled one never holds the keychain copy or later saves. If it lands
+      // late it can only put an older revision in place, and the start reads the newer of the two copies.
+      if (!(await limited(async () => { await tmp.move(cacheFile(), { overwrite: true }); return true; }, false, FILE_MS))) throw new Error('pro cache rename timed out');
       fileHas = d.rev;
     } catch (e) { console.warn('pro cache file', e); }
   }
@@ -153,6 +160,8 @@ async function recall(): Promise<string | null | undefined> {
 /** Ask to Buy: the request is with the family organiser. Nothing unlocks until Apple reports the purchase itself. */
 function waiting() {
   if (state.status === 'owned') return;
+  // A newer fact than any check still in flight: an older "not owned" must not clear the wait and re-enable Buy (43fd).
+  changes++;
   set({ status: 'waiting', busy: false, error: WAITING });
 }
 
