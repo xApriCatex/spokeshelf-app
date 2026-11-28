@@ -8,6 +8,7 @@ import { AppState } from 'react-native';
 
 import { support } from './paths.native';
 import { CHECK_FAILED, NO_STORE, type ProState, type RestoreResult, SKU, STORE_MISSING, WAITING } from './pro-common';
+import { limited } from './limited';
 import { readSecret, writeSecret } from './secret';
 
 export { FREE_FOREVER, NEEDS_PRO, PRO_FEATURES, type ProState, type RestoreResult, SKU } from './pro-common';
@@ -19,6 +20,9 @@ try {
 } catch {}
 
 const CACHE_KEY = 'pro';
+// Rule 43fc: an App Store or file call that never answers counts as failed after this long, and its late answer is dropped.
+const STORE_MS = 15_000;
+const FILE_MS = 6000;
 let state: ProState = { status: 'checking', price: null, product: 'loading', busy: false, error: null };
 const listeners = new Set<() => void>();
 
@@ -94,7 +98,7 @@ async function writeCopies() {
       const dir = support();
       if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
       const tmp = new File(dir, `pro-cache-${d.rev}-${++tmpCount}.tmp`);
-      await tmp.write(encode(d));
+      if (!(await limited(async () => { await tmp.write(encode(d)); return true; }, false, FILE_MS))) throw new Error('pro cache write timed out');
       await tmp.move(cacheFile(), { overwrite: true });
       fileHas = d.rev;
     } catch (e) { console.warn('pro cache file', e); }
@@ -159,12 +163,15 @@ const revoked = (p: object) => (p as { revocationDateIOS?: number | null }).revo
 
 /** Asks StoreKit whether this Apple account owns Pro. True/false, or null when StoreKit could not answer. */
 async function owns(): Promise<boolean | null> {
-  if (!iap) return null;
+  const kit = iap;
+  if (!kit) return null;
   try {
-    const owned = (await iap.getAvailablePurchases({ onlyIncludeActiveItemsIOS: true }))
+    const list = await limited(() => kit.getAvailablePurchases({ onlyIncludeActiveItemsIOS: true }), null, STORE_MS);
+    if (!list) return null; // StoreKit never answered: unknown, asked again later
+    const owned = list
       .filter(p => p.productId === SKU && p.purchaseState !== 'pending' && !revoked(p));
     // A purchase whose finish failed earlier is finished here; finishing one twice is harmless.
-    for (const p of owned) void iap.finishTransaction({ purchase: p, isConsumable: false }).catch(() => undefined);
+    for (const p of owned) void kit.finishTransaction({ purchase: p, isConsumable: false }).catch(() => undefined);
     return owned.length > 0;
   } catch {
     return null;
@@ -273,7 +280,7 @@ function connect(): Promise<boolean> {
     const attempt = (async () => {
       try {
         // A store that refuses its listeners counts as no store (never a connection that stays broken for good).
-        return listen(kit) && (await kit.initConnection()) !== false;
+        return listen(kit) && (await limited(() => kit.initConnection(), false, STORE_MS)) !== false;
       } catch {
         return false;
       }

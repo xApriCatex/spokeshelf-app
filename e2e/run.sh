@@ -106,10 +106,21 @@ for F in $FLOWS; do
   FLOW="$HERE/flows/$F.yaml"
   echo "==== $F ===="
   if [ ! -f "$FLOW" ]; then echo "FAILED: flow $F.yaml is missing"; FAILED=1; continue; fi
-  maestro --device "$UDID" test "$FLOW" \
-    --test-output-dir="$OUT/$F" --debug-output="$OUT/$F/debug" --flatten-debug-output \
-    --format=JUNIT --output="$OUT/$F.xml"
-  CODE=$?
+  for TRY in 1 2; do
+    maestro --device "$UDID" test "$FLOW" \
+      --test-output-dir="$OUT/$F" --debug-output="$OUT/$F/debug" --flatten-debug-output \
+      --format=JUNIT --output="$OUT/$F.xml"
+    CODE=$?
+    # Maestro's own helper on the phone dying (the phone still up, "Device became unreachable") is the robot's fault,
+    # not the app's: that one flow runs once more and its second result counts (run 46105339373: flow 07 never started).
+    if [ $CODE -ne 0 ] && [ $TRY = 1 ] && grep -rqs "DeviceUnreachableException" "$OUT/$F/debug" \
+       && xcrun simctl list devices | grep "$UDID" | grep -q "(Booted)"; then
+      echo "ROBOT DRIVER DIED during $F (the phone is still up): running $F once more; first try kept in $F-driver-died"
+      mv "$OUT/$F" "$OUT/$F-driver-died"; mv "$OUT/$F.xml" "$OUT/$F-driver-died.xml" 2>/dev/null
+      continue
+    fi
+    break
+  done
   if [ $CODE -ne 0 ]; then
     FAILED=1
     echo "FAILED: $F (exit $CODE)."

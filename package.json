@@ -59,6 +59,7 @@
   "private": true,
   "jest": {
     "preset": "jest-expo",
+    "restoreMocks": true,
     "setupFiles": [
       "./jest.setup.js"
     ],

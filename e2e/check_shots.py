@@ -43,7 +43,7 @@ def strip_above_tabs(path):
 
 def main():
     folder = Path(sys.argv[1])
-    found = {p.stem: p for p in folder.rglob('*.png')}
+    found = {p.stem: p for p in folder.rglob('*.png') if 'driver-died' not in str(p)}  # a robot-driver retry's first try is not this run's screen
     bad = []
     for name in EXPECTED:
         if name not in found:

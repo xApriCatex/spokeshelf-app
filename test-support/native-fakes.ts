@@ -13,7 +13,13 @@ export type Phone = {
     /** Saved rows that couldn't be read at the last load (what db.loadProblem() reports). */
     problem: number };
   keychain: Map<string, string>; keychainReadFail: boolean; keychainWriteFail: boolean;
+  /** Every keychain call answers only after this long (a call stuck behind a locked phone); 0 = at once. */
+  keychainStallMs: number;
+  /** How many keychain writes were started. */
+  keychainWriteTries: number;
   iap: { online: boolean; owned: boolean; price: string; fetches: number;
+    /** The purchase list and the connection answer only after this long (StoreKit stuck); 0 = at once. */
+    stallMs: number;
     /** The owned purchase carries a revocation date (a refund Apple still lists). */
     revoked: boolean;
     /** The app's purchase listener, for a test to deliver a purchase to. */
@@ -39,8 +45,8 @@ function fresh(): Phone {
   return {
     files: new Map(), dirs: new Set([ROOT, DOCS, `${ROOT}/Caches`]), clock: 1,
     db: { tracks: new Map(), progress: new Map(), bookmarks: new Map(), settings: {}, fail: false, failRead: false, problem: 0 },
-    keychain: new Map(), keychainReadFail: false, keychainWriteFail: false,
-    iap: { online: true, owned: false, price: '£2.99', fetches: 0, revoked: false, onPurchase: null },
+    keychain: new Map(), keychainReadFail: false, keychainWriteFail: false, keychainStallMs: 0, keychainWriteTries: 0,
+    iap: { online: true, owned: false, price: '£2.99', fetches: 0, stallMs: 0, revoked: false, onPurchase: null },
     players: [], pro: false, picked: null, appState: [], failWrites: null, failReads: null, holdWrites: null, heldWrites: [],
   };
 }
@@ -242,16 +248,19 @@ export const audioModule = () => ({
 });
 
 // ---- the keychain (expo-secure-store) ----
+const stall = (ms: number) => (ms ? new Promise(r => setTimeout(r, ms)) : Promise.resolve());
+
 export const secureStoreModule = () => ({
-  getItemAsync: async (k: string) => { if (phone().keychainReadFail) throw new Error('keychain locked'); return phone().keychain.get(k) ?? null; },
-  setItemAsync: async (k: string, v: string) => { if (phone().keychainWriteFail) throw new Error('keychain locked'); phone().keychain.set(k, v); },
+  getItemAsync: async (k: string) => { await stall(phone().keychainStallMs); if (phone().keychainReadFail) throw new Error('keychain locked'); return phone().keychain.get(k) ?? null; },
+  setItemAsync: async (k: string, v: string) => { phone().keychainWriteTries++; await stall(phone().keychainStallMs); if (phone().keychainWriteFail) throw new Error('keychain locked'); phone().keychain.set(k, v); },
 });
 
 // ---- the App Store (expo-iap) ----
 export const iapModule = () => ({
   ErrorCode: { UserCancelled: 'user-cancelled', DeferredPayment: 'deferred-payment', Pending: 'pending' },
-  initConnection: async () => phone().iap.online,
+  initConnection: async () => { await stall(phone().iap.stallMs); return phone().iap.online; },
   getAvailablePurchases: async () => {
+    await stall(phone().iap.stallMs);
     if (!phone().iap.online) throw new Error('offline');
     return phone().iap.owned ? [{ productId: SKU, purchaseState: 'purchased', ...(phone().iap.revoked ? { revocationDateIOS: 1 } : {}) }] : [];
   },
