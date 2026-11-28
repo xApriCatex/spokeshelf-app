@@ -54,8 +54,12 @@ export function isPro() {
   return state.status === 'owned';
 }
 
+/** Bumped only when access itself changes (grant or revoke), not by questions. */
+let decided = 0;
+
 function grant() {
   changes++;
+  decided++;
   set({ status: 'owned', busy: false, error: null });
   return remember('1');
 }
@@ -63,6 +67,7 @@ function grant() {
 /** Apple answered "not owned" while Pro was on (a refund, a family share taken back): Pro locks, here and on restart. */
 function revoke() {
   changes++;
+  decided++;
   set({ status: 'free' });
   return remember('0');
 }
@@ -99,7 +104,9 @@ async function writeCopies() {
       if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
       const tmp = new File(dir, `pro-cache-${d.rev}-${++tmpCount}.tmp`);
       if (!(await limited(async () => { await tmp.write(encode(d)); return true; }, false, FILE_MS))) throw new Error('pro cache write timed out');
-      await tmp.move(cacheFile(), { overwrite: true });
+      // The rename gets its own limit too, so a stalled one never holds the keychain copy or later saves. If it lands
+      // late it can only put an older revision in place, and the start reads the newer of the two copies.
+      if (!(await limited(async () => { await tmp.move(cacheFile(), { overwrite: true }); return true; }, false, FILE_MS))) throw new Error('pro cache rename timed out');
       fileHas = d.rev;
     } catch (e) { console.warn('pro cache file', e); }
   }
@@ -153,6 +160,8 @@ async function recall(): Promise<string | null | undefined> {
 /** Ask to Buy: the request is with the family organiser. Nothing unlocks until Apple reports the purchase itself. */
 function waiting() {
   if (state.status === 'owned') return;
+  // A newer fact than any check still in flight: an older "not owned" must not clear the wait and re-enable Buy (43fd).
+  changes++;
   set({ status: 'waiting', busy: false, error: WAITING });
 }
 
@@ -202,7 +211,10 @@ export async function refresh() {
       if (cached === '1' && seen === changes && iap && !nativeBroken && state.status !== 'owned') set({ status: 'owned' });
     }
   }
+  // A question that gets no answer is taken back, so it never overtakes an older question that did get one.
+  const unasked = () => { if (changes === seen) changes--; };
   if (!(await connect())) {
+    unasked();
     if (state.status === 'checking') set({ status: 'free' });
     if (!iap || nativeBroken) {
       // Only this phone's view changes: the remembered purchase stays in the keychain for a proper build.
@@ -212,26 +224,34 @@ export async function refresh() {
     else {
       if (keychainFailed && state.status !== 'owned') set({ error: CHECK_FAILED });
       // Rule 40z: the store was out of reach (no signal); ask again in a minute while the app stays open.
-      if (!retryTimer) retryTimer = setTimeout(() => { retryTimer = null; void refresh(); }, 60_000);
+      retrySoon();
     }
     return;
   }
   const yes = await owns();
+  if (yes === null) {
+    // Rule 40z/40b/43fc: connected, but no answer (or none in time). Ask again in a minute even when a newer check
+    // overtook this one, so a paid user is never left locked for the session because every check ran out of time.
+    unasked();
+    retrySoon();
+    if (state.status === 'checking') set({ status: 'free', error: keychainFailed ? CHECK_FAILED : state.error });
+    return;
+  }
   // Rule 41b: an answer to an older question never overrules a newer one, a "yes" no more than a "no".
   if (seen !== changes) return;
-  // Rule 40z/40b: connected, but the purchase list couldn't be read; ask again in a minute. A real answer ends that.
-  if (yes === null) { if (!retryTimer) retryTimer = setTimeout(() => { retryTimer = null; void refresh(); }, 60_000); }
-  else {
-    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
-    if (state.error === CHECK_FAILED) set({ error: null }); // rule 43ch: Apple answered, so the purchase was checked
-  }
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+  if (state.error === CHECK_FAILED) set({ error: null }); // rule 43ch: Apple answered, so the purchase was checked
   if (yes) return void grant();
   // Ask to Buy declined (or left to lapse): Apple answered "not owned", so the wait is over and Buy works again.
   if (yes === false && state.status === 'waiting') return set({ status: 'free', error: null });
   if (yes === false && state.status === 'owned') {
     // A refund or revoked family share removes it from the list: only then do we lock again.
     void revoke();
-  } else if (state.status === 'checking') set({ status: 'free', error: yes === null && keychainFailed ? CHECK_FAILED : state.error });
+  } else if (state.status === 'checking') set({ status: 'free' });
+}
+
+function retrySoon() {
+  if (!retryTimer) retryTimer = setTimeout(() => { retryTimer = null; void refresh(); }, 60_000);
 }
 
 // One shared connection attempt: buy, restore and the price all wait for it. A failed attempt can be retried.
@@ -268,7 +288,7 @@ function listen(kit: typeof IAP): boolean {
   listening = true;
   // Rule 40z: a purchase approved, refunded or restored elsewhere shows when the app comes back to the front.
   AppState.addEventListener('change', s => {
-    if (s === 'active') { void refresh(); void loadPrice(); } // the price too: Apple's can change while the app sleeps
+    if (s === 'active') { void refresh(); void loadPrice(); restoreBackOnScreen(); } // the price too: Apple's can change while the app sleeps
   });
   return true;
 }
@@ -320,9 +340,12 @@ export async function loadPrice() {
   const failed = () => { if (ask === priceAsk && !state.price) set({ product: 'failed' }); };
   if (!(await connect()) || !iap) return failed();
   try {
-    const found = ((await iap.fetchProducts({ skus: [SKU], type: 'in-app' })) ?? []) as { id: string; displayPrice: string }[];
+    const kit = iap;
+    // Rule 43fc: a price lookup that never answers ends in the retry button, never "getting the price" for good.
+    const found = await limited<unknown>(() => kit.fetchProducts({ skus: [SKU], type: 'in-app' }), 'late' as const, STORE_MS);
     if (ask !== priceAsk) return;
-    const p = found.find(f => f.id === SKU);
+    if (found === 'late') return failed();
+    const p = ((found ?? []) as { id: string; displayPrice: string }[]).find(f => f.id === SKU);
     set(p ? { price: p.displayPrice, product: 'ready' } : { price: null, product: 'failed' });
   } catch {
     failed();
@@ -350,16 +373,57 @@ export async function buy() {
 
 /** Restore: asks Apple to sync this account's purchases, then checks again. */
 let restoring: Promise<RestoreResult> | null = null;
-export function restore(): Promise<RestoreResult> {
-  // A second tap while the first is still asking Apple gets the same answer, never a false "none found".
-  if (!restoring) restoring = doRestore().finally(() => (restoring = null));
-  return restoring;
+// Apple's sign-in sheet inside a Restore has no time limit (the person is answering it). But a Restore still running
+// this long with the app on screen (counted from the tap, or from the app coming back to the front after the sheet)
+// is stuck: the sync or the lookup after the sign-in never answered. It is dropped, the buttons work again, and a new
+// tap makes a fresh call. Anything the dropped one answers later is ignored (43fc/43fd; copied from Cratebox).
+export const RESTORE_MS = 60_000;
+let restoreRun = 0;
+let restoreClock = 0;
+let restoreTimer: ReturnType<typeof setTimeout> | null = null;
+let dropRestore: (() => void) | null = null;
+function armRestoreTimer() {
+  if (restoreTimer) clearTimeout(restoreTimer);
+  restoreClock = Date.now();
+  restoreTimer = setTimeout(giveUpStuckRestore, RESTORE_MS);
+  (restoreTimer as { unref?: () => void }).unref?.();
+}
+function restoreBackOnScreen() {
+  if (restoring) armRestoreTimer();
+}
+function giveUpStuckRestore() {
+  restoreTimer = null;
+  // Off screen (Apple's sheet is up, or the app is in the background): the next return to the front starts the clock again.
+  if (!restoring || AppState.currentState !== 'active' || Date.now() - restoreClock < RESTORE_MS) return;
+  restoreRun++;
+  restoring = null;
+  dropRestore?.();
+  dropRestore = null;
+  set({ busy: false });
+  retrySoon(); // the purchase is still asked about, so a paid user is not left locked
 }
 
-async function doRestore(): Promise<RestoreResult> {
+export function restore(): Promise<RestoreResult> {
+  // A second tap while the first is still asking Apple gets the same answer, never a false "none found".
+  if (restoring) return restoring;
+  const run = ++restoreRun;
+  const dropped = new Promise<RestoreResult>(res => { dropRestore = () => res('failed'); });
+  const p = Promise.race([doRestore(() => run !== restoreRun), dropped]).finally(() => {
+    if (restoreRun !== run) return;
+    if (restoreTimer) clearTimeout(restoreTimer);
+    restoreTimer = null;
+    restoring = null;
+    dropRestore = null;
+  });
+  restoring = p;
+  armRestoreTimer();
+  return p;
+}
+
+async function doRestore(dropped: () => boolean): Promise<RestoreResult> {
   set({ busy: true, error: null });
   try {
-    const seen = ++changes;
+    let seen = ++changes;
     if (!(await connect()) || !iap) {
       if (!iap || nativeBroken) set({ error: STORE_MISSING });
       return 'failed';
@@ -370,28 +434,40 @@ async function doRestore(): Promise<RestoreResult> {
     } catch {
       synced = false;
     }
-    const yes = await owns();
-    // Rule 41b: a newer change came in meanwhile (a purchase, or a refund found by a newer check), so this answer is
-    // old: it changes nothing, and the button reports what is true now.
-    if (seen !== changes) {
-      if (isPro()) return 'restored';
-      // A newer check is still running (or Apple just said yes): wait for a check that is current, never answer
-      // "none found" while one is unfinished.
-      if (yes || state.status === 'checking') { await refresh(); return isPro() ? 'restored' : 'failed'; }
-      return yes === false && synced && state.status === 'free' ? 'none' : 'failed';
+    if (dropped()) return 'failed'; // given up on while it waited: a newer Restore or check decides
+    let yes = await owns();
+    // Dropped while the lookup waited: it must not ask again either, since each new question would overrule a newer
+    // check's answer (a paying user's "owned" thrown away).
+    if (dropped()) return 'failed';
+    // Rule 41b, as refresh: a newer check or purchase started while this one waited, so this answer may be stale (an
+    // "owned" from before a refund). Ask Apple again; only an answer nothing has overtaken changes access or the message.
+    // A re-ask that gets no answer keeps an earlier confirmed "not owned" if access has not changed since (no purchase
+    // or refund landed in between), never an earlier "owned".
+    const answeredAt = decided;
+    for (let i = 0; i < 2 && seen !== changes; i++) {
+      if (dropped()) return 'failed';
+      seen = ++changes;
+      const again = await owns();
+      yes = again ?? (yes === false && decided === answeredAt ? false : null);
     }
+    if (dropped()) return 'failed';
+    if (yes === null) retrySoon(); // no answer in time: asked again in a minute, so a paid user is not left locked
+    if (seen !== changes) return isPro() ? 'restored' : 'failed';
     if (yes) {
+      // Restore waits for the purchase to be saved, so a restart straight after keeps Pro.
       await grant();
       return 'restored';
     }
-    // Only say "none found" when Apple actually answered; that answer also ends an Ask to Buy wait that was declined,
-    // and locks a Pro that Apple no longer lists (a refund): after "none found", paid features are always off.
-    if (yes === false && synced && state.status === 'waiting' && seen === changes) set({ status: 'free', error: null });
-    // Restore waits for the refund to be saved, so a restart straight after cannot bring Pro back.
-    if (yes === false && synced && state.status === 'owned' && seen === changes) await revoke();
-    return yes === false && synced ? 'none' : 'failed';
+    if (yes === false && synced) {
+      // Apple answered "not owned": Pro goes (a refund, saved before the answer so a restart cannot bring it back), and
+      // a declined Ask to Buy wait ends. "None found" never keeps Pro switched on.
+      if (state.status === 'owned') await revoke();
+      else if (state.status === 'waiting') set({ status: 'free', error: null });
+      return 'none';
+    }
+    return 'failed';
   } finally {
-    set({ busy: false });
+    if (!dropped()) set({ busy: false });
   }
 }
 
