@@ -54,12 +54,9 @@ export function isPro() {
   return state.status === 'owned';
 }
 
-/** Bumped only when access itself changes (grant or revoke), not by questions. */
-let decided = 0;
 
 function grant() {
   changes++;
-  decided++;
   set({ status: 'owned', busy: false, error: null });
   return remember('1');
 }
@@ -67,7 +64,6 @@ function grant() {
 /** Apple answered "not owned" while Pro was on (a refund, a family share taken back): Pro locks, here and on restart. */
 function revoke() {
   changes++;
-  decided++;
   set({ status: 'free' });
   return remember('0');
 }
@@ -407,7 +403,7 @@ export function restore(): Promise<RestoreResult> {
   // A second tap while the first is still asking Apple gets the same answer, never a false "none found".
   if (restoring) return restoring;
   const run = ++restoreRun;
-  const dropped = new Promise<RestoreResult>(res => { dropRestore = () => res('failed'); });
+  const dropped = new Promise<RestoreResult>(res => { dropRestore = () => res(isPro() ? 'restored' : 'failed'); });
   const p = Promise.race([doRestore(() => run !== restoreRun), dropped]).finally(() => {
     if (restoreRun !== run) return;
     if (restoreTimer) clearTimeout(restoreTimer);
@@ -441,14 +437,13 @@ async function doRestore(dropped: () => boolean): Promise<RestoreResult> {
     if (dropped()) return 'failed';
     // Rule 41b, as refresh: a newer check or purchase started while this one waited, so this answer may be stale (an
     // "owned" from before a refund). Ask Apple again; only an answer nothing has overtaken changes access or the message.
-    // A re-ask that gets no answer keeps an earlier confirmed "not owned" if access has not changed since (no purchase
-    // or refund landed in between), never an earlier "owned".
-    const answeredAt = decided;
+    // A re-ask that gets no answer leaves access as it is and asks again soon: the earlier answer was overtaken (a
+    // purchase, an Ask to Buy wait or a newer check's "owned" may have landed meanwhile), so it never decides alone.
     for (let i = 0; i < 2 && seen !== changes; i++) {
       if (dropped()) return 'failed';
       seen = ++changes;
       const again = await owns();
-      yes = again ?? (yes === false && decided === answeredAt ? false : null);
+      yes = again;
     }
     if (dropped()) return 'failed';
     if (yes === null) retrySoon(); // no answer in time: asked again in a minute, so a paid user is not left locked
@@ -465,7 +460,7 @@ async function doRestore(dropped: () => boolean): Promise<RestoreResult> {
       else if (state.status === 'waiting') set({ status: 'free', error: null });
       return 'none';
     }
-    return 'failed';
+    return isPro() ? 'restored' : 'failed'; // no answer, but Pro is on (a purchase landed meanwhile): say so
   } finally {
     if (!dropped()) set({ busy: false });
   }

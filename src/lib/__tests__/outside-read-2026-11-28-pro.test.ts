@@ -104,3 +104,74 @@ test('a price lookup that never answers ends in the retry button, not "getting t
   await settle(20_000);
   expect(pro._state().product).toBe('failed');
 });
+
+// Codex's re-read of the fixes above (2026-11-28): a Restore whose re-check gets no answer must not fall back on its
+// own older "not owned" once something newer happened (a purchase, an Ask to Buy wait, a newer check).
+test('a purchase approved while Restore waits is never undone by Restore\'s older "none" and a stalled re-check', async () => {
+  const { pro, kit } = open();
+  void pro.startPro();
+  await settle();
+  const first = held<unknown[]>();
+  const queue: Promise<unknown[]>[] = [first.promise];
+  kit.getAvailablePurchases = () => queue.shift() ?? new Promise(() => {});
+  const r = pro.restore();
+  await settle(10);
+  phone().iap.onPurchase?.({ productId: SKU, purchaseState: 'purchased' });
+  await settle(10);
+  expect(pro.isPro()).toBe(true);
+  first.release([]);
+  await settle(20_000);
+  expect(pro.isPro()).toBe(true);
+  await expect(r).resolves.toBe('restored');
+});
+
+test('an Ask to Buy wait that starts while Restore waits survives Restore\'s older "none" and a stalled re-check', async () => {
+  const { pro, kit } = open();
+  void pro.startPro();
+  await settle();
+  const first = held<unknown[]>();
+  const queue: Promise<unknown[]>[] = [first.promise];
+  kit.getAvailablePurchases = () => queue.shift() ?? new Promise(() => {});
+  void pro.restore();
+  await settle(10);
+  phone().iap.onPurchase?.({ productId: SKU, purchaseState: 'pending' });
+  await settle(10);
+  expect(pro._state().status).toBe('waiting');
+  first.release([]);
+  await settle(20_000);
+  expect(pro._state().status).toBe('waiting');
+});
+
+test('a newer check\'s "owned" overtaken by Restore\'s stalled re-check still unlocks within a minute or so', async () => {
+  const { pro, kit } = open();
+  void pro.startPro();
+  await settle();
+  const first = held<unknown[]>();
+  const newer = held<unknown[]>();
+  const queue: Promise<unknown[]>[] = [first.promise, newer.promise, new Promise(() => {})];
+  kit.getAvailablePurchases = () => queue.shift() ?? Promise.resolve(ownedList);
+  void pro.restore();
+  await settle(10);
+  void pro.refresh();
+  await settle(10);
+  first.release([]);
+  await settle(10);
+  newer.release(ownedList);
+  await settle(20_000);
+  expect(pro.isPro()).toBe(false); // nothing decided on stale or missing answers
+  await settle(61_000);
+  expect(pro.isPro()).toBe(true);
+});
+
+test('a Restore that unlocks Pro but whose save outlasts the minute still says "restored"', async () => {
+  const { pro, kit } = open();
+  void pro.startPro();
+  await settle();
+  phone().iap.owned = true;
+  kit.restorePurchases = () => new Promise(r => setTimeout(r, 55_000));
+  phone().keychainStallMs = 30_000;
+  const r = pro.restore();
+  await settle(70_000);
+  await expect(r).resolves.toBe('restored');
+  expect(pro.isPro()).toBe(true);
+});
