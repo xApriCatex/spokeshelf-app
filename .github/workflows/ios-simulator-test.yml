@@ -1,0 +1,84 @@
+# Robot run of the real Spokeshelf on a simulated iPhone: builds the app for the simulator and taps through the
+# first run, adding money out and money in, the quarter totals, Export, Pro's locked state, Settings and Privacy (e2e/).
+# By itself:  gh workflow run ios-simulator-test.yml
+# It is also the first job of ios-testflight.yml: nothing is signed or sent to TestFlight unless this passed.
+# Method: App Pipeline/PLAYBOOK-qa.md.
+name: iOS robot run on a simulator
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+jobs:
+  robot:
+    runs-on: xcode-27
+    timeout-minutes: 35  # paid Mac minutes: measured runs 5-21 min; a hung run stops here
+    env:
+      CI: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Which Xcode
+        id: xc
+        run: echo "v=$(xcodebuild -version | tr -c 'A-Za-z0-9.' '-')" >> "$GITHUB_OUTPUT"
+
+      # The built simulator app is kept per version of the app's code, of the build recipe and of Xcode: a change to
+      # the flows alone does not compile again, and nothing older than the code under test is ever driven.
+      - name: Built app from an earlier run
+        id: built
+        uses: actions/cache/restore@v4
+        with:
+          path: sim-app
+          key: simapp-v1-${{ hashFiles('src/**', 'assets/**', 'app.json', 'package.json', 'package-lock.json', '.npmrc', 'tsconfig.json', 'ci/build-sim.sh') }}-${{ steps.xc.outputs.v }}
+
+      - uses: actions/setup-node@v4
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Build the app for the simulator
+        if: steps.built.outputs.cache-hit != 'true'
+        run: bash ci/build-sim.sh
+
+      # Saved at once, so a run whose robot part fails still spares the next run the compile.
+      - name: Keep the built app for later runs
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: sim-app
+          key: ${{ steps.built.outputs.cache-primary-key }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Robot and picture tools
+        run: |
+          set -euo pipefail
+          export MAESTRO_VERSION=2.12.1
+          curl -fsSL "https://get.maestro.mobile.dev" | bash > /dev/null
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Robot run
+        run: |
+          maestro --version
+          cat sim-app/BUILT-FROM.txt
+          APP=$(ls -d sim-app/*.app | head -1)
+          bash e2e/run.sh "$APP" e2e-out
+
+      - name: Keep the screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: robot-run
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            e2e-out
+            ${{ runner.temp }}/xcodebuild-sim.log
