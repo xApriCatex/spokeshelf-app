@@ -20,7 +20,6 @@ export const PRO_FEATURES = [
   'A speed remembered for each book, so a fast narrator and a slow one each play the way you like',
   'Skip buttons set to your own lengths, from 5 seconds to 90',
   'Three more colour themes: Night, Moss and Ember',
-  'Library backup: where you are in every book, and every bookmark, to a file for a new phone',
 ] as const;
 
 /** What stays free for everyone, said on the Pro screen. */
@@ -30,6 +29,7 @@ export const FREE_FOREVER = [
   'Speed from half to double, with voices kept natural',
   'Sleep timer, including the end of the chapter',
   'Bookmarks with notes, without limit',
+  'Library backup: your place in every book, and every bookmark, saved to a file for a new phone',
   'No ads, no account, no internet needed, ever',
 ] as const;
 
@@ -37,7 +37,6 @@ export const NEEDS_PRO = {
   bookSpeed: 'A speed for each book is part of Spokeshelf Pro. Changing the speed for every book stays free.',
   skips: 'Your own skip lengths are part of Spokeshelf Pro. Skipping back 15 and forward 30 seconds stays free.',
   theme: 'Colour themes are part of Spokeshelf Pro.',
-  backup: 'Library backup is part of Spokeshelf Pro. Your book files themselves are always yours in the Files app.',
 } as const;
 
 export const NO_STORE = "Couldn't reach the App Store. Check your connection and try again.";

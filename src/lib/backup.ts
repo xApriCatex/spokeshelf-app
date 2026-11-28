@@ -1,4 +1,4 @@
-// Library backup (Pro to save, free to restore): where you are in every book and every bookmark, in one small file,
+// Library backup (free to save and to restore): where you are in every book and every bookmark, in one small file,
 // for a new phone or a reinstall. The audio files themselves are not in it: they are yours in the Files app and get
 // copied over as files. Restoring merges, so restoring the same backup twice changes nothing the second time.
 import { bookKeyOf, type Bookmark, type Progress, sortKey, type Track } from './library';

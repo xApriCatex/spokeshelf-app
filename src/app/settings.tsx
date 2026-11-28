@@ -35,16 +35,14 @@ export default function Settings() {
   };
 
   const saveBackup = async () => {
-    if (!pro) { notify('Spokeshelf Pro', NEEDS_PRO.backup); router.push('/pro'); return; }
     try {
       // The backup carries the place being listened to right now, or nothing: never an old or empty copy (40q, 41f).
       await P.flushPlace();
-      // Pro is checked again right before the share sheet opens: a refund meanwhile stops the export.
-      await shareText(makeBackup(getData()), backupName(), 'application/json', isPro, NEEDS_PRO.backup);
+      // Saving a backup is free (UX review 2026-11-28): a lost place is what rival listeners rate one star.
+      await shareText(makeBackup(getData()), backupName(), 'application/json');
     } catch (e) { notify("Couldn't save the backup", (e as Error).message); }
   };
 
-  // Restoring is free, so a backup made with Pro still comes back after a reinstall before Pro is restored.
   const restore = async () => {
     try {
       const text = await pickText();
@@ -109,7 +107,7 @@ export default function Settings() {
 
       <H2>Library backup</H2>
       <Group>
-        <Row label="Save a library backup" value={pro ? '' : 'Pro'} onPress={() => { void saveBackup(); }} />
+        <Row label="Save a library backup" onPress={() => { void saveBackup(); }} />
         <Row label="Restore from a backup" onPress={() => { void restore(); }} />
       </Group>
       <Muted>A backup is a small file with your place in every book and every bookmark. The audio files are not in it; they are yours in the Files app. Restoring keeps whichever place is newer and never deletes a bookmark.</Muted>
