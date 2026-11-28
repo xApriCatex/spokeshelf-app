@@ -244,3 +244,10 @@ export function fmtLength(seconds: number): string {
   if (min < 60) return `${min} min`;
   return `${Math.floor(min / 60)} hr${min % 60 ? ` ${min % 60} min` : ''}`;
 }
+
+/** The sleep timer's whole minutes left, to the nearest minute and never under 1. The screen's clock only ticks every
+ * few seconds, so rounding up made a timer just set to 5 minutes read "6 min left" until the next tick (robot run
+ * 46108953691); to the nearest minute it reads 5. */
+export function sleepMinutesLeft(sleepAt: number, now: number): number {
+  return Math.max(1, Math.round((sleepAt - now) / 60_000));
+}

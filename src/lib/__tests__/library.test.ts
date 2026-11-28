@@ -1,4 +1,4 @@
-import { bookKeyOf, books, bookTime, chapterAt, fmtLength, fmtTime, fractionOf, partAt, progressFor, searchBooks, shelfOf, type Progress, type Track } from '../library';
+import { bookKeyOf, books, bookTime, chapterAt, fmtLength, fmtTime, fractionOf, partAt, progressFor, searchBooks, shelfOf, sleepMinutesLeft, type Progress, type Track } from '../library';
 import { bookFolderName } from '../scan';
 
 const t = (id: string, file: string, p: Partial<Track> = {}): Track => ({
@@ -110,5 +110,19 @@ describe('folder name for imported files', () => {
     expect(bookFolderName(['Dune 1.mp3', 'Dune 2.mp3'], ['dune'])).toBe('Dune 2');
     expect(bookFolderName(['Inbox.mp3'], [])).toBe('Inbox 2');
     expect(bookFolderName([], [])).toBe('Book');
+  });
+});
+
+describe('the sleep timer minutes shown', () => {
+  test('a timer just set to 5 minutes reads 5 even when the screen clock is 15 s behind (it read 6)', () => {
+    const set = 1_000_000;
+    expect(sleepMinutesLeft(set + 5 * 60_000, set)).toBe(5);
+    expect(sleepMinutesLeft(set + 5 * 60_000, set - 15_000)).toBe(5);
+    expect(sleepMinutesLeft(set + 60 * 60_000, set - 15_000)).toBe(60);
+  });
+  test('counts down and never shows 0 while the timer still runs', () => {
+    expect(sleepMinutesLeft(10 * 60_000, 6 * 60_000)).toBe(4);
+    expect(sleepMinutesLeft(60_000, 40_000)).toBe(1);
+    expect(sleepMinutesLeft(60_000, 60_000)).toBe(1);
   });
 });

@@ -11,7 +11,7 @@ import { Art, bookMenu, IconButton } from '@/components/books';
 import { Notices } from '@/components/notices';
 import { SeekBar } from '@/components/seek-bar';
 import { Button, HEADING_MAX, Muted, useClock } from '@/components/ui';
-import { chapterAt, fmtLength, fmtTime, partAt } from '@/lib/library';
+import { chapterAt, fmtLength, fmtTime, partAt, sleepMinutesLeft } from '@/lib/library';
 import * as P from '@/lib/player';
 import { usePro } from '@/lib/pro';
 import { addBookmark, ownSpeedOn, setFlash, skipLengths, useBooks, useData } from '@/lib/store';
@@ -59,7 +59,7 @@ export default function NowPlaying() {
   const speed = own ? settings.bookSpeed[b.parts[0].id] : settings.speed;
   const { back, forward: fwd } = skipLengths(settings, pro);
   const sleepLabel = now.sleepAt === 'chapter' ? 'End of chapter'
-    : typeof now.sleepAt === 'number' ? `${Math.max(1, Math.ceil((now.sleepAt - clock) / 60_000))} min left` : null;
+    : typeof now.sleepAt === 'number' ? `${sleepMinutesLeft(now.sleepAt, clock)} min left` : null;
   const left = Math.max(0, (b.seconds - now.time) / speed);
 
   const pickSpeed = () => {
