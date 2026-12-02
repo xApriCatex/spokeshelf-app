@@ -276,3 +276,19 @@ test('the cover sweep keeps the picture of a recording that is only missing for 
   I.tidyCovers();
   expect(phone().files.has(cover)).toBe(true);
 });
+
+test('a refused place save shows the saving warning, and it clears once the place is saved', async () => {
+  jest.doMock('react', () => ({ ...jest.requireActual('react'), useSyncExternalStore: (_s: unknown, get: () => unknown) => get() }));
+  try {
+    const { S, I } = open();
+    putFile('Book.mp3', { title: 'Book', duration: 200 });
+    await I.scan();
+    const book = S.getBooks()[0];
+    phone().db.fail = true;
+    S.saveProgress(book, book.parts[0].id, 45, { quiet: true });
+    phone().db.fail = false;
+    expect(S.useNotices().placeFailed).toBe(true);
+    S.retryUnsaved();
+    expect(S.useNotices().placeFailed).toBe(false);
+  } finally { jest.dontMock('react'); }
+});
