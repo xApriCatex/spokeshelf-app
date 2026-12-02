@@ -216,6 +216,44 @@ test('refusing a repair write leaves the good backup and damaged bytes readable'
   expect([...phone().files.keys()].filter(p => p.includes('.unreadable-')).map(readCopy)).toContain('');
 });
 
+test.each(['temporary write', 'preservation move', 'main replacement', 'recovery update'] as const)(
+  'the good cache survives failure at the %s step',
+  async step => {
+    phone().iap.online = false;
+    phone().keychainWriteFail = true;
+    putCopy(cache, '');
+    putCopy(`${cache}-backup`, '1 12');
+    const { pro } = open();
+    const { File } = require('expo-file-system') as { File: typeof import('../../../test-support/native-fakes').FakeFile };
+    const move = File.prototype.move;
+    const copy = File.prototype.copy;
+    if (step === 'temporary write') phone().failWrites = 'pro-cache';
+    if (step === 'preservation move' || step === 'main replacement') {
+      jest.spyOn(File.prototype, 'move').mockImplementation(function (this: InstanceType<typeof File>, ...args) {
+        const temporary = this.uri.endsWith('.tmp');
+        if (temporary === (step === 'main replacement')) return Promise.reject(new Error(step));
+        return move.apply(this, args);
+      });
+    }
+    if (step === 'recovery update') {
+      jest.spyOn(File.prototype, 'copy').mockImplementation(function (this: InstanceType<typeof File>, ...args) {
+        // Simulate a native overwrite that removes its destination before reporting the failure.
+        phone().files.delete(`${cache}-backup`);
+        void copy;
+        return Promise.reject(new Error(step));
+      });
+      // The next authoritative decision must update both file slots.
+      phone().iap.online = true;
+      phone().iap.owned = true;
+      putCopy(`${cache}-backup`, '0 12');
+    }
+    await pro.startPro();
+    await tick(2000);
+    expect([readCopy(cache), readCopy(`${cache}-backup`)].some(value => /^1 \d+$/.test(value ?? ''))).toBe(true);
+    expect(pro.isPro()).toBe(true);
+  },
+);
+
 test('repair keeps the bytes of both damaged cache files', async () => {
   putCopy(cache, 'torn main');
   putCopy(`${cache}-backup`, 'torn backup');
