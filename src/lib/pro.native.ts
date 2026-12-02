@@ -95,7 +95,7 @@ function readCopy(file: File): Decision | null | undefined {
   catch { return undefined; }
 }
 
-async function installCache(tmp: File, d: Decision) {
+async function installCache(tmp: File | null, d: Decision) {
   const main = cacheFile(), backup = cacheFile(true);
   const previous = readCopy(main), spare = readCopy(backup);
   // A damaged copy is preserved even when the other one is damaged too. A refused move leaves it untouched.
@@ -111,7 +111,7 @@ async function installCache(tmp: File, d: Decision) {
   }
   // If a newer decision arrived during preservation, leave both copies in place and let the next pass write it.
   if (latest !== d) return;
-  if (fileHas < d.rev) {
+  if (tmp) {
     await tmp.move(cacheFile(), { overwrite: true });
     fileHas = d.rev;
   }
@@ -125,8 +125,8 @@ async function writeFileCopy(d: Decision) {
   if (moveInProgress) return;
   const dir = support();
   if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
-  const tmp = new File(dir, `pro-cache-${d.rev}-${++tmpCount}.tmp`);
-  if (!(await limited(async () => { await tmp.write(encode(d)); return true; }, false, FILE_MS))) throw new Error('pro cache write timed out');
+  const tmp = fileHas < d.rev ? new File(dir, `pro-cache-${d.rev}-${++tmpCount}.tmp`) : null;
+  if (tmp && !(await limited(async () => { await tmp.write(encode(d)); return true; }, false, FILE_MS))) throw new Error('pro cache write timed out');
   if (latest !== d) return;
   const moving = installCache(tmp, d);
   moveInProgress = moving;
@@ -209,7 +209,7 @@ async function recall(): Promise<string | null | undefined> {
   if (best) {
     if (!latest) {
       // A copy that is missing or older is brought up to date (this also moves a pre-revision value to the new form).
-      latest = { v: best.v, rev: best.rev || ++lastRev };
+      latest = { v: best.v, rev: best.rev || (lastRev = Math.max(lastRev + 1, Date.now())) };
       if (fromFile?.v === best.v) fileHas = fromFile.rev;
       if (backup?.v === best.v) backupHas = backup.rev;
       if (fromKey?.v === best.v) keyHas = fromKey.rev;
