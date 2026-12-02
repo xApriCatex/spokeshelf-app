@@ -339,7 +339,7 @@ test('an earlier ownership answer cannot win over a newer successful answer in s
       .mockReturnValueOnce(replies[0].promise)
       .mockReturnValueOnce(replies[1].promise)
       .mockReturnValueOnce(replies[2].promise);
-    for (const _reply of replies) { void pro.refresh(); await tick(); }
+    for (let i = 0; i < replies.length; i++) { void pro.refresh(); await tick(); }
     const order = [0, 1, 2];
     for (let i = order.length - 1; i > 0; i--) {
       random = (Math.imul(1664525, random) + 1013904223) >>> 0;
