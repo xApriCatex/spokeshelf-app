@@ -367,7 +367,7 @@ export async function buy() {
     // Usually also reported by purchaseErrorListener; handled here too so a failure is never silent.
     const err = e as { code?: string; message?: string };
     if (isPending(err?.code)) return waiting();
-    if (state.status !== 'owned') {
+    if (!isPro()) {
       set({ busy: false, error: err?.code === iap.ErrorCode.UserCancelled ? null : err?.message || NO_STORE });
     }
   }

@@ -60,7 +60,7 @@ test('43cu: a version 1 library is upgraded once, rows kept, and opening it agai
   expect(open().loadAll().tracks.map(t => t.title)).toEqual(['Old']);
   expect(open().loadAll().tracks.map(t => t.title)).toEqual(['Old']);
   const after = fake().raw('spokeshelf.db');
-  expect(after.prepare('PRAGMA user_version').get()).toEqual({ user_version: 2 });
+  expect(after.prepare('PRAGMA user_version').get()).toEqual({ user_version: 3 });
   after.close();
 });
 

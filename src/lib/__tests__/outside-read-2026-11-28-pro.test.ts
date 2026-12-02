@@ -158,7 +158,7 @@ test('a newer check\'s "owned" overtaken by Restore\'s stalled re-check still un
   await settle(10);
   newer.release(ownedList);
   await settle(20_000);
-  expect(pro.isPro()).toBe(false); // nothing decided on stale or missing answers
+  expect(pro.isPro()).toBe(true); // a question that has not answered cannot overtake the owned answer
   await settle(61_000);
   expect(pro.isPro()).toBe(true);
 });

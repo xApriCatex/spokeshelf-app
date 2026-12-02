@@ -24,7 +24,7 @@ export const backupName = (d = new Date()) =>
 const looseKey = (p: { title: string; album: string | null; duration: number | null }) =>
   `${sortKey(p.title)}|${sortKey(p.album)}|${Math.round(p.duration ?? -1)}`;
 
-export function makeBackup(d: Pick<Data, 'tracks' | 'progress' | 'bookmarks'>, now = Date.now()): string {
+export function makeBackup(d: Pick<Data, 'tracks' | 'missing' | 'progress' | 'bookmarks'>, now = Date.now()): string {
   const parts: Part[] = [];
   const at = new Map<string, number>();
   const byId = new Map([...(d.missing ?? []), ...d.tracks].map(t => [t.id, t]));

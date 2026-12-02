@@ -362,7 +362,7 @@ describe('which recording is which, by its own bytes (re-read)', () => {
     const [t] = S.getData().tracks;
     expect(t.file).toBe('South.mp3');
     expect(t.id).not.toBe(id);
-    expect(S.getData().bookmarks).toEqual([]);
+    expect(S.getData().bookmarks).toEqual([expect.objectContaining({ part: id, note: 'private' })]);
   });
 });
 
