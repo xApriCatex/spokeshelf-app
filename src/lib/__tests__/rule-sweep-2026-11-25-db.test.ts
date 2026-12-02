@@ -74,3 +74,19 @@ test('43db: a note or setting with a NUL character in it comes back whole', () =
   expect(d.bookmarks[0].note).toBe('before\u0000after');
   expect(db.loadProblem()).toBe(0);
 });
+
+test('a damaged index row leaves healthy rows visible and blocks updates to the index only', () => {
+  let db = open();
+  db.putTracks([track('a', 'A.mp3'), track('b', 'B.mp3')]);
+  const raw = fake().raw('spokeshelf.db');
+  raw.exec("UPDATE track SET chapters = '[' WHERE id = 'a'");
+  raw.close();
+  db = open();
+  expect(db.loadAll().tracks.map(t => t.id)).toEqual(['a', 'b']);
+  expect(() => db.putTracks([track('new', 'A.mp3')])).toThrow(/index/);
+  db.putSetting('speed', 1.5);
+  expect(db.loadAll().settings.speed).toBe(1.5);
+  const check = fake().raw('spokeshelf.db');
+  expect(check.prepare("SELECT chapters FROM track WHERE id = 'a'").get()).toEqual({ chapters: '[' });
+  check.close();
+});

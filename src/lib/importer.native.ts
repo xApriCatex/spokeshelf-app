@@ -15,7 +15,7 @@ import { type Book, sortKey, type Track } from './library';
 import { newId } from './model';
 import { covers, shelf } from './paths.native';
 import { bookFolder, coverName, freshen, PRINT_BYTES, printOf, printStart, reconcile, replacedRecording, sameRecording, wanted, type Found } from './scan';
-import { loadProblem } from './db';
+import { loadProblem, trackIndexUnreadable } from './db';
 import { applyScan, forgetDeletedParts, getData, libraryUnreadable, savingBlocked, setFlash } from './store';
 import { readTags } from './tags';
 
@@ -180,7 +180,7 @@ const BATCH = 25;
 
 async function scanOnce(fresh: boolean): Promise<ScanOutcome> {
   // Never on the strength of an empty stand-in: every file would look new and lose its place and bookmarks.
-  if (libraryUnreadable()) return 'unreadable';
+  if (libraryUnreadable() || trackIndexUnreadable()) return 'unreadable';
   const version = folderVersion;
   const current = () => foreground && folderVersion === version;
   if (!current()) return 'failed';

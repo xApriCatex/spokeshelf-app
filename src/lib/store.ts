@@ -27,12 +27,13 @@ let data: Data = firstRead();
 const listeners = new Set<() => void>();
 
 export function retryRead(): boolean {
-  if (!readFailed) return true;
+  if (!readFailed && !db.trackIndexUnreadable()) return true;
   let loaded: Data;
   try { loaded = db.loadAll(); } catch { return false; }
-  readFailed = false; justRecovered = true;
-  setNotice({ readFailed: false, problem: db.loadProblem() });
-  commit(loaded);
+  justRecovered = readFailed;
+  readFailed = false;
+  setNotice({ readFailed: false, indexUnreadable: db.trackIndexUnreadable(), problem: db.loadProblem() });
+  commit({ ...loaded, missing: loaded.missing ?? [] });
   return true;
 }
 
@@ -61,8 +62,9 @@ export function getBooks(): Book[] {
 export const useBooks = (): Book[] => useSyncExternalStore(subscribe, getBooks, getBooks);
 export const getBook = (key: string) => getBooks().find(b => b.key === key);
 
-type Notice = { flash: { text: string; at: number } | null; problem: number; readFailed: boolean; saveFailed: boolean; placeFailed: boolean };
-let notice: Notice = { flash: null, problem: readFailed ? 0 : db.loadProblem(), readFailed, saveFailed: false, placeFailed: false };
+type Notice = { flash: { text: string; at: number } | null; problem: number; readFailed: boolean; indexUnreadable: boolean; saveFailed: boolean; placeFailed: boolean };
+let notice: Notice = { flash: null, problem: readFailed ? 0 : db.loadProblem(), readFailed, indexUnreadable: db.trackIndexUnreadable(),
+  saveFailed: false, placeFailed: false };
 function setNotice(n: Partial<Notice>) { notice = { ...notice, ...n }; }
 export const useNotices = (): Notice => useSyncExternalStore(subscribe, () => notice, () => notice);
 export function dismissProblem() { setNotice({ problem: 0 }); commit({}); }
@@ -70,13 +72,13 @@ export function setFlash(text: string) { setNotice({ flash: { text, at: Date.now
 function saveWarning() {
   if (!notice.saveFailed) { setNotice({ saveFailed: true }); commit({}); }
 }
-export const savingBlocked = () => readFailed || notice.saveFailed || placeUnsaved();
+export const savingBlocked = () => readFailed || notice.indexUnreadable || notice.saveFailed || placeUnsaved();
 export function retrySaving(): boolean {
   if (!retryRead()) return false;
   justRecovered = false; // an explicit retry did not build a change from the unread stand-in
   try { retryUnsaved(); } catch { return false; }
   if (notice.saveFailed) { setNotice({ saveFailed: false }); commit({}); }
-  return true;
+  return !notice.indexUnreadable;
 }
 
 // ---- files ----

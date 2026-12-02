@@ -73,8 +73,14 @@ function tx(f: () => void) {
 export const batch = tx;
 
 let problem = 0;
+let indexProblem = 0;
 /** How many stored rows couldn't be read when the app started (0 when all is well). */
 export const loadProblem = () => problem;
+export const trackIndexUnreadable = () => indexProblem > 0;
+
+function requireTrackIndex() {
+  if (trackIndexUnreadable()) throw new Error("Couldn't read the saved file index.");
+}
 
 const jsonRows = (d: SQLite.SQLiteDatabase, table: 'progress' | 'bookmark' | 'missing_track') =>
   d.getAllSync<{ json: string }>(`SELECT json FROM ${table}`).map(r => { try { return JSON.parse(r.json); } catch { return null; } });
@@ -86,13 +92,16 @@ export function loadAll(): Data {
   for (const r of d.getAllSync<{ key: string; value: string }>('SELECT * FROM setting')) {
     try { settings[r.key] = JSON.parse(r.value); } catch { unparsed++; }
   }
+  const settingsUnparsed = unparsed;
+  const rows = d.getAllSync<Record<string, unknown>>('SELECT * FROM track').map(trackFrom);
   const { data, bad } = checkData({
-    tracks: d.getAllSync<Record<string, unknown>>('SELECT * FROM track').map(trackFrom),
+    tracks: rows,
     progress: jsonRows(d, 'progress'), bookmarks: jsonRows(d, 'bookmark'), settings,
   });
   const archived = jsonRows(d, 'missing_track');
   const missing = archived.filter(isTrack);
   if (missing.length) data.missing = missing;
+  indexProblem = rows.length - data.tracks.length + unparsed - settingsUnparsed + archived.length - missing.length;
   problem = bad + unparsed + archived.length - missing.length;
   return data;
 }
@@ -100,6 +109,7 @@ export function loadAll(): Data {
 /** Adds or updates many files in one go (a scan of hundreds of files is one write, not hundreds). */
 export function putTracks(ts: readonly Track[]) {
   if (!ts.length) return;
+  requireTrackIndex();
   const d = open();
   tx(() => {
     for (const t of ts) {
@@ -111,6 +121,7 @@ export function putTracks(ts: readonly Track[]) {
 
 export function hideTracks(tracks: readonly Track[]) {
   if (!tracks.length) return;
+  requireTrackIndex();
   const d = open();
   tx(() => {
     for (const t of tracks) d.runSync('INSERT OR REPLACE INTO missing_track (id, json) VALUES (?, ?)', t.id, JSON.stringify(t));
@@ -120,6 +131,7 @@ export function hideTracks(tracks: readonly Track[]) {
 
 export function delTracks(ids: readonly string[]) {
   if (!ids.length) return;
+  requireTrackIndex();
   const d = open();
   tx(() => { for (const id of ids) d.runSync('DELETE FROM track WHERE id = ?', id); });
 }

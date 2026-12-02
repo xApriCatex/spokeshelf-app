@@ -192,6 +192,7 @@ export const dbModule = () => {
   return {
     batch: (fn: () => void) => { guard(); fn(); },
     loadProblem: () => d().problem,
+    trackIndexUnreadable: () => false,
     loadAll: () => {
       if (d().failRead) throw new Error('database locked');
       const tracks = [...d().tracks.values()];
