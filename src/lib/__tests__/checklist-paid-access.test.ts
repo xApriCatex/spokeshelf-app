@@ -161,11 +161,34 @@ test('an older owned answer cannot bring Pro back after a newer refund', async (
 test('a live purchase unlocks when Apple cannot answer another ownership check', async () => {
   const { pro, kit } = open();
   await pro.startPro();
+  await pro.buy();
+  await pro.refresh(); // newer negative answer, so the purchase event will recheck it
   kit.getAvailablePurchases = async () => { throw new Error('offline'); };
   appGoes('active');
   void phone().iap.onPurchase!(purchased);
   await tick();
   expect(pro.isPro()).toBe(true);
+});
+
+test('a timed-out file swap serializes behind the raw move and eventually saves the refund', async () => {
+  const { pro } = open();
+  await pro.startPro();
+  const { File } = require('expo-file-system') as { File: typeof import('../../../test-support/native-fakes').FakeFile };
+  const original = File.prototype.move;
+  const resume = deferred<void>();
+  const moves = jest.spyOn(File.prototype, 'move').mockImplementationOnce(async function (this: InstanceType<typeof File>, ...args) {
+    await resume.promise;
+    await original.apply(this, args);
+  }).mockImplementation(original);
+  phone().keychainWriteFail = true;
+  void phone().iap.onPurchase!(purchased);
+  await tick(7000);
+  await pro.refresh();
+  await tick(2000);
+  expect(moves).toHaveBeenCalledTimes(1);
+  resume.resolve();
+  await tick(2000);
+  expect(readCopy(cache)).toMatch(/^0 \d+$/);
 });
 
 test('an empty main cache recovers the previous good file offline', async () => {
