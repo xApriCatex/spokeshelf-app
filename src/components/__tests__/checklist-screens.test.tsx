@@ -11,12 +11,15 @@ import Privacy from '../../app/privacy';
 import Pro from '../../app/pro';
 import Settings from '../../app/settings';
 import { Notices } from '../notices';
+import { books, type Book } from '../../lib/library';
 import { blank as mockBlank } from '../../lib/model';
 
 const mockNotice = { readFailed: false, indexUnreadable: false, saveFailed: false, placeFailed: false, problem: 0, flash: null };
 const mockScan = { busy: false, checked: true };
 const mockPrice = { pro: false, price: null as string | null, product: 'loading', error: null, status: 'free', busy: false };
 let mockRoute: ReactElement | null = null;
+let mockBooks: Book[] = [];
+const mockPlayer = { key: null as string | null, time: 0, playing: false, failed: false, sleepAt: null };
 jest.mock('expo-router', () => ({
   DefaultTheme: { colors: {} }, DarkTheme: { colors: {} },
   ThemeProvider: ({ children }: { children: ReactElement }) => children,
@@ -33,19 +36,22 @@ jest.mock('@/lib/pro', () => ({
   ...jest.requireActual('@/lib/pro-common'), usePro: () => mockPrice, loadPrice: jest.fn(), buy: jest.fn(), startPro: jest.fn(),
 }));
 jest.mock('@/lib/store', () => ({
-  useNotices: () => mockNotice, useBooks: () => [], getBooks: () => [], useData: () => mockBlank(),
+  useNotices: () => mockNotice, useBooks: () => mockBooks, getBooks: () => mockBooks, useData: () => mockBlank(),
+  skipLengths: () => ({ back: 15, forward: 30 }), ownSpeedOn: () => false,
   retrySaving: jest.fn(() => true),
 }));
-jest.mock('@/lib/player', () => ({ useNow: () => ({ key: null }), startPlayer: jest.fn() }));
+jest.mock('@/lib/player', () => ({ useNow: () => mockPlayer, startPlayer: jest.fn() }));
 jest.mock('@/lib/share', () => ({ sweepShares: jest.fn() }));
 jest.mock('@/components/books', () => ({
-  IconButton: () => null, BookRow: () => null, MiniPlayer: () => null, useSt: () => ({}),
+  IconButton: () => null, BookRow: () => null, MiniPlayer: () => null, Art: () => null, useSt: () => ({}),
 }));
 
 beforeEach(() => {
   Object.assign(mockNotice, { readFailed: false, indexUnreadable: false, saveFailed: false, placeFailed: false });
   Object.assign(mockScan, { busy: false, checked: true });
   Object.assign(mockPrice, { price: null, product: 'loading' });
+  Object.assign(mockPlayer, { key: null, failed: false });
+  mockBooks = [];
 });
 
 test.each([
@@ -72,6 +78,17 @@ test('the player sheet shows the saving warning even with nothing playing', asyn
   expect(screen.getByText(/Nothing is playing/)).toBeTruthy();
   expect(screen.getByText(/Couldn't save/)).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+});
+
+test.each([false, true])('the player sheet shows the library warning while a book is open (playback failed = %s)', async failed => {
+  mockBooks = books([{
+    file: 'book.mp3', id: 'audio', size: 200, title: 'A book', artist: null, album: null, albumArtist: null, trackNo: null,
+    discNo: null, year: null, genre: null, duration: 100, art: null, playable: true, addedAt: 1,
+  }]);
+  Object.assign(mockPlayer, { key: mockBooks[0].key, failed });
+  mockNotice.readFailed = true;
+  await render(<Now />);
+  expect(screen.getByText(/couldn't open your library/)).toBeTruthy();
 });
 
 test('a failed save has priority over the unread library warning', async () => {
