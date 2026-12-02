@@ -283,6 +283,28 @@ test('the save warning keeps the original clock across a newer decision and clea
   expect(pro._state().cacheWarning).toBe(false);
 });
 
+test('Try again while a save is still failing schedules a second attempt', async () => {
+  const { pro } = open();
+  await pro.startPro();
+  const { File } = require('expo-file-system') as { File: typeof import('../../../test-support/native-fakes').FakeFile };
+  const original = File.prototype.write;
+  const held = deferred<void>();
+  phone().keychainWriteFail = true;
+  const writes = jest.spyOn(File.prototype, 'write').mockImplementationOnce(async () => {
+    await held.promise;
+    throw new Error('first write failed');
+  }).mockImplementation(original);
+  void phone().iap.onPurchase!(purchased);
+  await tick(3200);
+  expect(pro._state().cacheWarning).toBe(true);
+  const retry = pro.retryProSave();
+  phone().keychainWriteFail = false;
+  held.resolve();
+  await retry;
+  expect(writes).toHaveBeenCalledTimes(2);
+  expect(pro._state().cacheWarning).toBe(false);
+});
+
 test('an earlier ownership answer cannot win over a newer successful answer in seeded interleavings', async () => {
   let random = 0x7173;
   for (let run = 0; run < 12; run++) {

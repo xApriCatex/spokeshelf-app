@@ -156,16 +156,17 @@ export async function flushPlace(): Promise<void> {
   if (libraryUnreadable()) throw new Error(READ_FAILED);
   // A move in flight, in this file or into another one still loading, is waited for: the place that goes into the
   // backup is the one the player really landed on (a file shorter than its tags said clamps it), never the one asked.
-  const moving = () => !!book && !now.failed && (seeking || settling || pendingAt !== null);
   const pause = () => new Promise(r => setTimeout(r, 50));
-  for (let waited = 0; moving() && waited < 3000; waited += 50) await (seeking ? Promise.race([seekDone, pause()]) : pause());
-  if (moving()) throw new Error(STILL_MOVING);
+  for (let waited = 0; placePending() && waited < 3000; waited += 50) await (seeking ? Promise.race([seekDone, pause()]) : pause());
+  if (placePending()) throw new Error(STILL_MOVING);
   if (placeUnsaved()) retryUnsaved(); // throws in plain words if a place still can't be saved
   if (!book || !partId || holdSave) return;
   const p = partOf(book, partId);
   if (!p) return;
   saveProgress(book, partId, Math.max(0, now.time - book.offsets[book.parts.indexOf(p)]));
 }
+
+export const placePending = () => !!book && !now.failed && (seeking || settling || pendingAt !== null);
 
 // ---- moving inside the file loaded ----
 /** Seeks the loaded file to `at` seconds exactly, and saves the place once the player is really there. */

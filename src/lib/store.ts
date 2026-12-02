@@ -14,10 +14,10 @@ export const READ_BACK = 'Your library is back. Nothing was changed; please do t
 let readFailed = false;
 let justRecovered = false;
 
-function store<T>(step: () => T): T {
+function store<T>(step: () => T, warn = true): T {
   if (readFailed && !retryRead()) throw new Error(READ_FAILED);
   if (justRecovered) { justRecovered = false; throw new Error(READ_BACK); }
-  try { return step(); } catch (e) { console.warn('storage', e); saveWarning(); throw new Error(SAVE_FAILED); }
+  try { return step(); } catch (e) { console.warn('storage', e); if (warn) saveWarning(); throw new Error(SAVE_FAILED); }
 }
 
 function firstRead(): Data {
@@ -147,7 +147,7 @@ export function saveProgress(b: Book, part: string, at: number, opts: { quiet?: 
     clearPlace(b.key);
     return;
   }
-  try { store(() => db.putProgress(next)); } catch (e) { failed(); throw e; } // remembered, so leaving the app tries again
+  try { store(() => db.putProgress(next), false); } catch (e) { failed(); throw e; } // remembered, so leaving the app tries again
   commit({ progress: [...data.progress.filter(p => p.id !== next.id), next] });
   clearPlace(b.key);
 }
@@ -202,9 +202,9 @@ export function setFinished(b: Book, on: boolean) {
 /** Back to the very start, as if never played. Bookmarks stay. */
 export function startAgain(b: Book) {
   const p = progressFor(b, data.progress);
-  if (!p) return;
-  store(() => db.delProgress([p.id]));
-  commit({ progress: data.progress.filter(x => x.id !== p.id) });
+  store(() => { if (p) db.delProgress([p.id]); });
+  if (p) commit({ progress: data.progress.filter(x => x.id !== p.id) });
+  clearPlace(b.key);
 }
 
 export function setCurrent(part: string | null) {

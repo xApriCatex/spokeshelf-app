@@ -1,5 +1,6 @@
 /* eslint-disable import/first, @typescript-eslint/no-require-imports -- reopen against the same fake phone */
 jest.mock('expo-file-system', () => jest.requireActual('../../../test-support/native-fakes').fsModule());
+jest.mock('expo-audio', () => jest.requireActual('../../../test-support/native-fakes').audioModule());
 jest.mock('react-native', () => jest.requireActual('../../../test-support/native-fakes').reactNativeModule());
 jest.mock('expo', () => ({ requireOptionalNativeModule: () => null }));
 jest.mock('../db', () => jest.requireActual('../../../test-support/native-fakes').dbModule());
@@ -18,6 +19,7 @@ function open() {
   return {
     S: require('../store') as typeof import('../store'),
     I: require('../importer.native') as typeof import('../importer.native'),
+    P: require('../player.native') as typeof import('../player.native'),
   };
 }
 function holdTags() {
@@ -77,15 +79,18 @@ test('a background round trip invalidates tag results already out', async () => 
   const { S, I } = open();
   I.watchFolder();
   putFile('Book.mp3', { title: 'Before', duration: 200 });
+  const path = `${DOCS}/Book.mp3`;
+  const originalTime = phone().files.get(path)!.mtime;
   const release = holdTags();
   const scan = I.scan();
   await flush();
   appGoes('background');
-  putFile('Book.mp3', { title: 'After', duration: 400 });
+  putFile('Book.mp3', { title: 'After!', duration: 400 });
+  phone().files.get(path)!.mtime = originalTime; // a provider preserved size and time during the change
   appGoes('active');
   release();
   await scan;
-  expect(S.getBooks()[0]?.title).not.toBe('Before');
+  expect(S.getBooks()[0]?.title).toBe('After!');
 });
 
 test('a refused quiet save holds a destructive check until the place is saved', async () => {
@@ -144,4 +149,36 @@ test('the library has one state writer, including read recovery and quiet progre
     'let data: Data = firstRead();',
     'data = { ...data, ...next };',
   ]);
+});
+
+test('a jump still waiting on the audio engine holds a delete', async () => {
+  const { S, I, P } = open();
+  putFile('Book.mp3', { title: 'Book', duration: 200 });
+  await I.scan();
+  const book = S.getBooks()[0];
+  await P.startPlayer();
+  P.openBook(book.key);
+  const native = phone().players[0];
+  native.loaded(200);
+  await flush();
+  native.holdSeeks = true;
+  P.seek(30);
+  await expect(I.deleteBookFiles(book)).rejects.toThrow(/still moving/);
+  expect(hasFile('Book.mp3')).toBe(true);
+});
+
+test('starting a book over cancels a queued older place only once the reset is saved', async () => {
+  const { S, I } = open();
+  putFile('Book.mp3', { title: 'Book', duration: 200 });
+  await I.scan();
+  const book = S.getBooks()[0];
+  S.saveProgress(book, book.parts[0].id, 20);
+  phone().db.fail = true;
+  S.saveProgress(book, book.parts[0].id, 45, { quiet: true });
+  expect(() => S.startAgain(book)).toThrow();
+  expect(S.placeUnsaved()).toBe(true);
+  phone().db.fail = false;
+  S.startAgain(book);
+  S.retryUnsaved();
+  expect(S.getData().progress).toEqual([]);
 });

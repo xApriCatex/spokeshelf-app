@@ -14,6 +14,7 @@ import { extOf, freeName, kindOf, safeName, whyNot } from './formats';
 import { type Book, sortKey, type Track } from './library';
 import { newId } from './model';
 import { covers, shelf } from './paths.native';
+import { placePending, STILL_MOVING } from './player.native';
 import { bookFolder, coverName, freshen, PRINT_BYTES, printOf, printStart, reconcile, replacedRecording, sameRecording, wanted, type Found } from './scan';
 import { loadProblem, trackIndexUnreadable } from './db';
 import { applyScan, forgetDeletedParts, getData, libraryUnreadable, savingBlocked, setFlash } from './store';
@@ -172,7 +173,7 @@ export function scan(fresh = false): Promise<ScanOutcome> {
       againFresh = false;
     } while (again);
     return outcome;
-  })().finally(() => { running = null; setProgress({ checked: true }); });
+  })().finally(() => { running = null; setProgress({ checked: true, busy: false }); });
   return running;
 }
 
@@ -194,22 +195,24 @@ async function scanOnce(fresh: boolean): Promise<ScanOutcome> {
     setProgress({ error: "Couldn't look in Spokeshelf's folder just now. Your books are still there; try again in a moment." });
     return 'failed'; // a folder that can't be listed is not an empty folder
   }
-  const byPath = new Map(files.map(f => [f.found.file, f.file]));
+  const byPath = new Map(files.map(f => [f.found.file, f]));
   const tracks = getData().tracks;
   const r = reconcile(tracks, files.map(f => f.found));
   const old = new Map(tracks.map(t => [t.id, t]));
   const stillListed = (row: Track) => {
-    const file = byPath.get(row.file);
-    const listed = filesByPath.get(row.file);
-    return !!file && !!listed && isFileOf(file, row) && row.size === listed.size && row.mtime === listed.mtime;
+    const entry = byPath.get(row.file);
+    return !!entry && isFileOf(entry.file, row) && row.size === entry.found.size && row.mtime === entry.found.mtime;
   };
-  const filesByPath = new Map(files.map(({ found }) => [found.file, found]));
+  const claimed = new Set<string>();
   const recover = (row: Track): Track => {
-    const matches = (getData().missing ?? []).filter(t => t.size === row.size && (
+    const matches = (getData().missing ?? []).filter(t => !claimed.has(t.id) && t.size === row.size && (
       t.print && row.print ? t.print === row.print
         : t.file === row.file && t.mtime != null && t.mtime === row.mtime && sameRecording(t, row)
     ));
-    return matches.length === 1 ? { ...row, ...keep(matches[0]), duration: row.duration ?? matches[0].duration } : row;
+    const match = matches.find(t => t.file === row.file) ?? (matches.length === 1 && !byPath.has(matches[0].file) ? matches[0] : undefined);
+    if (!match) return row;
+    claimed.add(match.id);
+    return { ...row, ...keep(match), duration: row.duration ?? match.duration };
   };
 
   // Moved (same name and size, new folder): kept as the same file unless its tags, once read, say it is another
@@ -217,7 +220,7 @@ async function scanOnce(fresh: boolean): Promise<ScanOutcome> {
   const put: Track[] = [];
   for (const m of r.moved) {
     const was = old.get(m.known.id)!;
-    const file = byPath.get(m.found.file);
+    const file = byPath.get(m.found.file)?.file;
     let row: Track | null = null;
     try { row = file ? await readRow(file, m.found.file, keep(was)) : null; } catch (e) { console.warn('move check', e); }
     if (!current()) return 'failed';
@@ -229,7 +232,7 @@ async function scanOnce(fresh: boolean): Promise<ScanOutcome> {
   // one is new, so an unrelated file never inherits someone else's place or bookmarks.
   for (const m of r.maybe) {
     const was = old.get(m.known.id)!;
-    const file = byPath.get(m.found.file);
+    const file = byPath.get(m.found.file)?.file;
     let row: Track | null = null;
     try { row = file ? await readRow(file, m.found.file, keep(was)) : null; } catch (e) { console.warn('rename check', e); }
     if (!current()) return 'failed';
@@ -261,7 +264,7 @@ async function scanOnce(fresh: boolean): Promise<ScanOutcome> {
   try {
     for (let i = 0; i < toRead.length; i++) {
       const { path, base } = toRead[i];
-      const file = byPath.get(path) ?? byPath.get(old.get(base.id ?? '')?.file ?? '');
+      const file = (byPath.get(path) ?? byPath.get(old.get(base.id ?? '')?.file ?? ''))?.file;
       let row = file ? await readRow(file, path, base) : null;
       if (!current()) { setProgress({ busy: false }); return 'failed'; }
       if (row && !stillListed(row)) continue;
@@ -296,7 +299,7 @@ const keep = (t: Track): Partial<Track> => ({ id: t.id, addedAt: t.addedAt, dura
 /** Removes cover pictures no file uses any more. */
 export function tidyCovers() {
   // Not while a scan runs: covers it has just saved belong to files it hasn't stored yet.
-  if (savingBlocked() || running) return;
+  if (savingBlocked() || placePending() || running) return;
   // Rule 43dh: a saved row that couldn't be read may be the one using a cover, so with any doubt nothing is deleted.
   if (loadProblem() > 0) { console.warn(`tidy covers skipped: ${loadProblem()} saved item(s) couldn't be read, so a cover in use can't be told apart`); return; }
   const used = new Set([...getData().tracks, ...(getData().missing ?? [])].map(t => t.art).filter(Boolean));
@@ -484,6 +487,7 @@ export async function deleteBookFiles(b: Book): Promise<ScanOutcome> {
     if (!foreground || version !== folderVersion) throw new Error(CANT_CHECK);
     if (libraryUnreadable()) throw new Error(CANT_CHECK);
     if (savingBlocked()) throw new Error("Spokeshelf couldn't save your library. Tap Try again before deleting.");
+    if (placePending()) throw new Error(STILL_MOVING);
   };
   check();
   const checked = await scan();
@@ -494,12 +498,17 @@ export async function deleteBookFiles(b: Book): Promise<ScanOutcome> {
   if (!same) throw new Error(BOOK_CHANGED);
   let failed = 0, changed = 0;
   const deleted: string[] = [];
+  let interrupted: unknown = null;
   for (const t of b.parts) {
     const f = new File(shelf(), ...t.file.split('/'));
-    const sameFile = await stillTheSame(f, t);
-    check();
-    if (sameFile === null) throw new Error(CANT_CHECK);
-    if (!sameFile || !isFileOf(f, t) || !getData().tracks.some(row => row.id === t.id && row.file === t.file && row.print === t.print)) {
+    let sameFile: boolean | null;
+    try {
+      sameFile = await stillTheSame(f, t);
+      check();
+      if (sameFile === null) throw new Error(CANT_CHECK);
+    } catch (e) { interrupted = e; break; }
+    if (!sameFile || !isFileOf(f, t) || !getData().tracks.some(row => row.id === t.id && row.file === t.file
+      && row.print === t.print && row.mtime === t.mtime)) {
       changed++;
       continue;
     }
@@ -507,6 +516,12 @@ export async function deleteBookFiles(b: Book): Promise<ScanOutcome> {
       f.delete();
       deleted.push(t.id);
     } catch (e) { console.warn('delete', e); failed++; }
+  }
+  if (interrupted) {
+    if (!deleted.length) throw interrupted;
+    // A file already deleted will leave the next visible scan. Keep its saved choices if the check was interrupted.
+    void scan();
+    throw new Error(`${deleted.length} of ${b.parts.length} files were deleted. Spokeshelf could not check the remaining files. Try again.`);
   }
   forgetDeletedParts(deleted);
   // The book's folder (and an emptied CD folder inside it) goes too, but only when empty: never a user's other files.
@@ -526,6 +541,7 @@ export async function deleteBookFiles(b: Book): Promise<ScanOutcome> {
 /** Re-scans when anything in the books folder changes (Finder copying in a book, the Files app renaming). */
 export function watchFolder(): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
+  foreground = AppState.currentState !== 'background' && AppState.currentState !== 'inactive';
   const app = AppState.addEventListener('change', state => {
     folderVersion++;
     foreground = state === 'active';

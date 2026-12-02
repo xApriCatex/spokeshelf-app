@@ -1,32 +1,69 @@
 import { render, screen } from '@testing-library/react-native';
+import type { ReactElement } from 'react';
 
 import BookScreen from '../../app/book/[key]';
+import Bookmarks from '../../app/(tabs)/bookmarks';
+import Library from '../../app/(tabs)/index';
+import NotFound from '../../app/+not-found';
+import Root from '../../app/_layout';
 import Now from '../../app/now';
+import Privacy from '../../app/privacy';
 import Pro from '../../app/pro';
+import Settings from '../../app/settings';
 import { Notices } from '../notices';
+import { blank as mockBlank } from '../../lib/model';
 
-const mockNotice = { readFailed: false, saveFailed: false, placeFailed: false, problem: 0, flash: null };
+const mockNotice = { readFailed: false, indexUnreadable: false, saveFailed: false, placeFailed: false, problem: 0, flash: null };
 const mockScan = { busy: false, checked: true };
 const mockPrice = { pro: false, price: null as string | null, product: 'loading', error: null, status: 'free', busy: false };
+let mockRoute: ReactElement | null = null;
 jest.mock('expo-router', () => ({
-  Stack: { Screen: () => null }, useLocalSearchParams: () => ({ key: 'book' }),
+  DefaultTheme: { colors: {} }, DarkTheme: { colors: {} },
+  ThemeProvider: ({ children }: { children: ReactElement }) => children,
+  Stack: Object.assign(() => mockRoute, { Screen: () => null }), useLocalSearchParams: () => ({ key: 'book' }),
   router: { back: jest.fn(), replace: jest.fn() }, useFocusEffect: jest.fn(),
 }));
-jest.mock('@/lib/importer', () => ({ useScanProgress: () => mockScan, scan: jest.fn() }));
+jest.mock('react-native-safe-area-context', () => ({
+  ...jest.requireActual('react-native-safe-area-context'), useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}));
+jest.mock('@/lib/importer', () => ({
+  useScanProgress: () => mockScan, scan: jest.fn(async () => 'ok'), watchFolder: () => () => {}, tidyCovers: () => {},
+}));
 jest.mock('@/lib/pro', () => ({
-  ...jest.requireActual('@/lib/pro-common'), usePro: () => mockPrice, loadPrice: jest.fn(), buy: jest.fn(),
+  ...jest.requireActual('@/lib/pro-common'), usePro: () => mockPrice, loadPrice: jest.fn(), buy: jest.fn(), startPro: jest.fn(),
 }));
 jest.mock('@/lib/store', () => ({
-  useNotices: () => mockNotice, useBooks: () => [], useData: () => ({ settings: { theme: 'paper' } }),
+  useNotices: () => mockNotice, useBooks: () => [], getBooks: () => [], useData: () => mockBlank(),
   retrySaving: jest.fn(() => true),
 }));
-jest.mock('@/lib/player', () => ({ useNow: () => ({ key: null }) }));
-jest.mock('@/components/books', () => ({ IconButton: () => null }));
+jest.mock('@/lib/player', () => ({ useNow: () => ({ key: null }), startPlayer: jest.fn() }));
+jest.mock('@/lib/share', () => ({ sweepShares: jest.fn() }));
+jest.mock('@/components/books', () => ({
+  IconButton: () => null, BookRow: () => null, MiniPlayer: () => null, useSt: () => ({}),
+}));
 
 beforeEach(() => {
-  Object.assign(mockNotice, { readFailed: false, saveFailed: false, placeFailed: false });
+  Object.assign(mockNotice, { readFailed: false, indexUnreadable: false, saveFailed: false, placeFailed: false });
   Object.assign(mockScan, { busy: false, checked: true });
   Object.assign(mockPrice, { price: null, product: 'loading' });
+});
+
+test.each([
+  ['empty library', <Library />], ['empty bookmarks', <Bookmarks />], ['missing book', <BookScreen />],
+  ['settings', <Settings />], ['privacy', <Privacy />], ['paywall', <Pro />], ['unknown link', <NotFound />],
+])('the root shows each blocked saving state over %s', async (_name, route) => {
+  mockRoute = route;
+  const tree = await render(<Root />);
+  for (const [state, text] of [
+    ['readFailed', /couldn't open your library/], ['indexUnreadable', /couldn't read part/],
+    ['saveFailed', /Couldn't save your library/], ['placeFailed', /Couldn't save your library/],
+  ] as const) {
+    mockNotice[state] = true;
+    await tree.rerender(<Root />);
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    mockNotice[state] = false;
+  }
 });
 
 test('the player sheet shows the saving warning even with nothing playing', async () => {
