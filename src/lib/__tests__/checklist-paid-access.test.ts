@@ -262,6 +262,26 @@ test('repair keeps the bytes of both damaged cache files', async () => {
   expect(saved).toEqual(expect.arrayContaining(['torn main', 'torn backup']));
 });
 
+test('repair of a missing recovery copy does not leave a staged main file', async () => {
+  phone().iap.online = false;
+  putCopy(cache, '1 12');
+  const { pro } = open();
+  await pro.startPro();
+  await tick();
+  expect(readCopy(`${cache}-backup`)).toBe('1 12');
+  expect([...phone().files.keys()].filter(p => p.endsWith('.tmp'))).toEqual([]);
+});
+
+test('a legacy keychain answer is rewritten with the time of the migration', async () => {
+  phone().keychain.set('pro', '1');
+  phone().iap.online = false;
+  const { pro } = open();
+  const now = Date.now();
+  await pro.startPro();
+  await tick();
+  expect(phone().keychain.get('pro')).toBe(`1 ${now}`);
+});
+
 test('a timed-out older keychain write cannot land after a newer decision', async () => {
   open();
   const { writeSecret } = require('../secret.native') as typeof import('../secret.native');
