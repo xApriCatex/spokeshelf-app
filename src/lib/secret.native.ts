@@ -24,16 +24,25 @@ export function readSecret(key: string): Promise<string | null | undefined> {
 }
 
 /** True once the keychain has it. */
+const writes = new Map<string, Promise<boolean>>();
 export function writeSecret(key: string, value: string): Promise<boolean> {
-  return limited(async gaveUp => {
-    for (let i = 0; i < 3 && !gaveUp(); i++) {
+  let expired = () => false;
+  const previous = writes.get(key);
+  const write = (previous ?? Promise.resolve()).then(async () => {
+    // This decision may still be the newest one after its caller timed out waiting for the previous write.
+    // Let it run once, then leave retries to the next check if it is refused.
+    for (let i = 0; i < 3; i++) {
       try {
         await SecureStore.setItemAsync(key, value);
         return true;
       } catch {
+        if (expired()) return false;
         await pause(150 * (i + 1));
       }
     }
     return false;
-  }, false, KEYCHAIN_MS);
+  });
+  writes.set(key, write);
+  void write.then(() => { if (writes.get(key) === write) writes.delete(key); });
+  return limited(gaveUp => { expired = gaveUp; return write; }, false, KEYCHAIN_MS);
 }

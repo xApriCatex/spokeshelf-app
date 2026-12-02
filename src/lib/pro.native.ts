@@ -72,50 +72,115 @@ function revoke() {
 // copy, so one copy that failed to save can never bring back an older answer (a refund undone, a purchase lost).
 // All writes go through one queue in decision order and always write the newest decision, so an older write can never
 // finish after a newer one. A copy that failed is tried again at every check until it holds the newest decision.
-const cacheFile = () => new File(support(), 'pro-cache');
+const cacheFile = (backup = false) => new File(support(), backup ? 'pro-cache-backup' : 'pro-cache');
 type Decision = { v: '0' | '1'; rev: number };
 let latest: Decision | null = null;
 let fileHas = 0; // revision each copy is known to hold
 let keyHas = 0;
+let backupHas = 0;
 let lastRev = 0;
-let queue: Promise<void> = Promise.resolve();
+let copying: Promise<void> | null = null;
+let moveInProgress: Promise<void> | null = null;
 let tmpCount = 0;
+let saveClock: ReturnType<typeof setTimeout> | null = null;
 export const SAVE_FAILED = 'Pro could not be saved on this iPhone just now. It works while the App Store can be reached; Spokeshelf saves it again at the next check.';
 
 const encode = (d: Decision) => `${d.v} ${d.rev}`;
 function decode(text: string | null | undefined): Decision | null {
   const m = /^([01])(?: (\d+))?$/.exec((text ?? '').trim());
-  return m ? { v: m[1] as '0' | '1', rev: m[2] ? Number(m[2]) : 0 } : null; // a bare "0"/"1" is from before revisions
+  const rev = m?.[2] ? Number(m[2]) : 0;
+  return m && Number.isSafeInteger(rev) ? { v: m[1] as '0' | '1', rev } : null; // bare "0"/"1" predates revisions
 }
 
-/** Writes the newest decision to every copy that does not hold it yet. Runs only inside the queue. */
-async function writeCopies() {
-  const d = latest;
-  if (!d) return;
-  if (fileHas < d.rev) {
-    try {
-      const dir = support();
-      if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
-      const tmp = new File(dir, `pro-cache-${d.rev}-${++tmpCount}.tmp`);
-      if (!(await limited(async () => { await tmp.write(encode(d)); return true; }, false, FILE_MS))) throw new Error('pro cache write timed out');
-      // The rename gets its own limit too, so a stalled one never holds the keychain copy or later saves. If it lands
-      // late it can only put an older revision in place, and the start reads the newer of the two copies.
-      if (!(await limited(async () => { await tmp.move(cacheFile(), { overwrite: true }); return true; }, false, FILE_MS))) throw new Error('pro cache rename timed out');
-      fileHas = d.rev;
-    } catch (e) { console.warn('pro cache file', e); }
+function readCopy(file: File): Decision | null | undefined {
+  try { return file.exists ? decode(file.textSync()) ?? undefined : null; }
+  catch { return undefined; }
+}
+
+async function installCache(tmp: File, d: Decision) {
+  const main = cacheFile(), backup = cacheFile(true);
+  const previous = readCopy(main), spare = readCopy(backup);
+  // A damaged copy is preserved even when the other one is damaged too. A refused move leaves it untouched.
+  for (const [file, value] of [[main, previous], [backup, spare]] as const) {
+    if (value === undefined && file.exists) {
+      await file.move(new File(support(), `${file.name}.unreadable-${d.rev}-${++tmpCount}`));
+    }
   }
-  if (keyHas < d.rev && (await writeSecret(CACHE_KEY, encode(d)))) keyHas = d.rev;
+  // Expo move with overwrite may remove the destination before moving. Keep another readable copy first.
+  if (previous && (!spare || previous.rev > spare.rev)) {
+    await main.copy(cacheFile(true), { overwrite: true });
+    backupHas = previous.rev;
+  }
+  // If a newer decision arrived during preservation, leave both copies in place and let the next pass write it.
   if (latest !== d) return;
-  if (fileHas < d.rev && keyHas < d.rev) { if (d.v === '1') set({ error: SAVE_FAILED }); }
+  if (fileHas < d.rev) {
+    await tmp.move(cacheFile(), { overwrite: true });
+    fileHas = d.rev;
+  }
+  if (latest === d && backupHas < d.rev) {
+    await cacheFile().copy(cacheFile(true), { overwrite: true });
+    backupHas = d.rev;
+  }
+}
+
+async function writeFileCopy(d: Decision) {
+  if (moveInProgress) return;
+  const dir = support();
+  if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
+  const tmp = new File(dir, `pro-cache-${d.rev}-${++tmpCount}.tmp`);
+  if (!(await limited(async () => { await tmp.write(encode(d)); return true; }, false, FILE_MS))) throw new Error('pro cache write timed out');
+  if (latest !== d) return;
+  const moving = installCache(tmp, d);
+  moveInProgress = moving;
+  void moving.then(
+    () => { moveInProgress = null; if (latest !== d) void persist(); else updateSaveWarning(d); },
+    () => { moveInProgress = null; },
+  );
+  if (!(await limited(async () => { await moving; return true; }, false, FILE_MS))) throw new Error('pro cache rename timed out');
+}
+
+function updateSaveWarning(d: Decision) {
+  if (latest !== d) return;
+  if (!unsaved()) {
+    if (saveClock) clearTimeout(saveClock);
+    saveClock = null;
+    if (state.cacheWarning) set({ cacheWarning: false });
+  }
+  if (!hasSaved(d)) { if (d.v === '1') set({ error: SAVE_FAILED }); }
   else if (state.error === SAVE_FAILED) set({ error: null });
 }
 
-const unsaved = () => !!latest && (fileHas < latest.rev || keyHas < latest.rev);
+/** A bounded pass; the two independent stores can make progress even if one stops answering. */
+async function writeCopies() {
+  const d = latest;
+  if (!d) return;
+  await Promise.all([
+    fileHas < d.rev || backupHas < d.rev ? writeFileCopy(d).catch(e => console.warn('pro cache file', e)) : undefined,
+    keyHas < d.rev ? writeSecret(CACHE_KEY, encode(d)).then(ok => { if (ok) keyHas = d.rev; }) : undefined,
+  ]);
+  updateSaveWarning(d);
+}
+
+const hasSaved = (d: Decision) => fileHas >= d.rev || backupHas >= d.rev || keyHas >= d.rev;
+const unsaved = () => !!latest && (fileHas < latest.rev || backupHas < latest.rev || keyHas < latest.rev);
 /** Queues another try of whatever copy is behind. Resolves when that try is over. */
 function persist(): Promise<void> {
-  queue = queue.then(writeCopies, writeCopies);
-  return queue;
+  if (unsaved() && !saveClock && !state.cacheWarning) {
+    saveClock = setTimeout(() => {
+      saveClock = null;
+      if (unsaved()) set({ cacheWarning: true });
+    }, 3000);
+    (saveClock as { unref?: () => void }).unref?.();
+  }
+  if (copying) return copying;
+  const d = latest;
+  copying = writeCopies().finally(() => {
+    copying = null;
+    if (latest !== d) return persist();
+  });
+  return copying;
 }
+export const retryProSave = persist;
 
 /** Records a new decision; resolves once both copies were tried with it. */
 function remember(v: '0' | '1'): Promise<void> {
@@ -127,29 +192,27 @@ function remember(v: '0' | '1'): Promise<void> {
 
 /** The remembered answer: the newer of the two copies; undefined if neither could be read. */
 async function recall(): Promise<string | null | undefined> {
-  let fromFile: Decision | null = null;
-  // Rule 43ci: the file is the authority. One that is there but can't be read or makes no sense (torn, damaged) is
-  // unknown, never a reason to trust the keychain's copy, which may be older (a refund it failed to save). The keychain
-  // stands in only when there is no file at all (a reinstall). Unknown keeps Pro locked until the App Store answers.
-  try {
-    const f = cacheFile();
-    if (f.exists) { fromFile = decode(f.textSync()); if (!fromFile) { console.warn('pro cache file unreadable'); return undefined; } }
-  } catch (e) { console.warn('pro cache file', e); return undefined; }
+  const fromFile = readCopy(cacheFile());
+  const backup = readCopy(cacheFile(true));
   const raw = await readSecret(CACHE_KEY);
   const fromKey = decode(raw);
-  if (fromFile) fileHas = Math.max(fileHas, fromFile.rev);
-  if (fromKey) keyHas = Math.max(keyHas, fromKey.rev);
-  const best = [fromFile, fromKey].filter((d): d is Decision => !!d).sort((a, b) => b.rev - a.rev)[0];
+  const candidates = [fromFile, backup, fromKey].filter((d): d is Decision => !!d);
+  const best = candidates.sort((a, b) => b.rev - a.rev || a.v.localeCompare(b.v))[0];
+  if (best) lastRev = Math.max(lastRev, best.rev);
+  // An unreadable file without a usable sibling may be the only copy of a refund.
+  if (fromFile === undefined && !backup && best?.v !== '0') return undefined;
   if (best) {
-    lastRev = Math.max(lastRev, best.rev);
     if (!latest) {
       // A copy that is missing or older is brought up to date (this also moves a pre-revision value to the new form).
       latest = { v: best.v, rev: best.rev || ++lastRev };
-      if (fileHas < latest.rev || keyHas < latest.rev) void persist();
+      if (fromFile?.v === best.v) fileHas = fromFile.rev;
+      if (backup?.v === best.v) backupHas = backup.rev;
+      if (fromKey?.v === best.v) keyHas = fromKey.rev;
+      if (unsaved()) void persist();
     }
     return best.v;
   }
-  return raw === undefined ? undefined : null;
+  return raw === undefined || (raw !== null && !fromKey) || backup === undefined ? undefined : null;
 }
 
 /** Ask to Buy: the request is with the family organiser. Nothing unlocks until Apple reports the purchase itself. */
@@ -186,7 +249,7 @@ async function grantAndFinish(purchases: IAP.Purchase[]) {
   const save = grant();
   const decision = latest;
   await save;
-  if (!decision || latest !== decision || (fileHas < decision.rev && keyHas < decision.rev)) return;
+  if (!decision || latest !== decision || !hasSaved(decision)) return;
   const kit = iap;
   if (kit) for (const purchase of purchases) {
     try { await kit.finishTransaction({ purchase, isConsumable: false }); } catch { /* the store hands it over again */ }
@@ -195,8 +258,8 @@ async function grantAndFinish(purchases: IAP.Purchase[]) {
 
 function rememberNotOwned() {
   const possiblyOwned = keychainFailed || latest?.v === '1';
-  if (state.status === 'waiting') set({ status: 'free', error: null });
-  if (state.status !== 'free') return revoke();
+  if (state.status === 'owned') return revoke();
+  if (state.status !== 'free') set({ status: 'free', error: null });
   if (possiblyOwned) return remember('0');
 }
 // Rule 40b: the keychain could not be read at launch, so "nothing remembered" is not known to be true.
@@ -257,6 +320,7 @@ function retrySoon() {
 // One shared connection attempt: buy, restore and the price all wait for it. A failed attempt can be retried.
 let connecting: Promise<boolean> | null = null;
 let listening = false;
+let purchasePrompt: number | null = null;
 
 /** Registers the store listeners once. False when the store module refused them (its native half is missing). */
 function listen(kit: typeof IAP): boolean {
@@ -269,11 +333,27 @@ function listen(kit: typeof IAP): boolean {
       if (p.productId !== SKU) return;
       if (p.purchaseState === 'pending') return waiting();
       if (revoked(p)) return void refresh(); // a refund delivered live: ask Apple what is owned now, never unlock
+      const prompt = purchasePrompt;
+      purchasePrompt = null;
+      if (prompt !== null && prompt < answered && !isPro()) {
+        const ask = ++issued;
+        const list = await owns();
+        if (ask < answered) return;
+        if (list !== null) {
+          answered = ask;
+          if (list.length) await grantAndFinish(list);
+          else { set({ busy: false }); await rememberNotOwned(); }
+          return;
+        }
+        // Apple's purchase event is still evidence when the new lookup could not answer.
+      }
       answered = ++issued;
       await grantAndFinish([p]);
     });
     kit.purchaseErrorListener(e => {
       if (isPending(e.code)) return waiting();
+      if (isPro()) return;
+      purchasePrompt = null;
       set({ busy: false, error: e.code === kit.ErrorCode.UserCancelled ? null : e.message || NO_STORE });
     });
   } catch {
@@ -362,11 +442,13 @@ export async function buy() {
   }
   if (ask !== priceAsk || !state.busy) { set({ busy: false }); return; }
   try {
+    purchasePrompt = ++issued;
     await iap.requestPurchase({ request: { apple: { sku: SKU } }, type: 'in-app' });
   } catch (e) {
     // Usually also reported by purchaseErrorListener; handled here too so a failure is never silent.
     const err = e as { code?: string; message?: string };
     if (isPending(err?.code)) return waiting();
+    purchasePrompt = null;
     if (!isPro()) {
       set({ busy: false, error: err?.code === iap.ErrorCode.UserCancelled ? null : err?.message || NO_STORE });
     }

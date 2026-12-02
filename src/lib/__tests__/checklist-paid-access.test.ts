@@ -1,10 +1,14 @@
 /* eslint-disable import/first, @typescript-eslint/no-require-imports -- restart the module against the same fake phone */
 jest.mock('expo-file-system', () => jest.requireActual('../../../test-support/native-fakes').fsModule());
 jest.mock('react-native', () => jest.requireActual('../../../test-support/native-fakes').reactNativeModule());
-jest.mock('expo-secure-store', () => jest.requireActual('../../../test-support/native-fakes').secureStoreModule());
+const mockSetItem = jest.fn();
+jest.mock('expo-secure-store', () => ({
+  ...jest.requireActual('../../../test-support/native-fakes').secureStoreModule(),
+  setItemAsync: (...args: unknown[]) => mockSetItem(...args),
+}));
 jest.mock('expo-iap', () => jest.requireActual('../../../test-support/native-fakes').iapModule());
 
-import { appGoes, phone, resetPhone } from '../../../test-support/native-fakes';
+import { appGoes, phone, resetPhone, ROOT, secureStoreModule } from '../../../test-support/native-fakes';
 import { SKU } from '../pro-common';
 
 const purchased = { productId: SKU, purchaseState: 'purchased' };
@@ -28,9 +32,18 @@ function open() {
   };
 }
 const tick = (ms = 0) => jest.advanceTimersByTimeAsync(ms);
+const cache = `${ROOT}/Library/Application Support/pro-cache`;
+const putCopy = (path: string, value: string) => {
+  phone().files.set(path, { bytes: new TextEncoder().encode(value), mtime: ++phone().clock });
+};
+const readCopy = (path: string) => {
+  const bytes = phone().files.get(path)?.bytes;
+  return bytes && new TextDecoder().decode(bytes);
+};
 
 beforeEach(() => {
   resetPhone();
+  mockSetItem.mockReset().mockImplementation(secureStoreModule().setItemAsync);
   jest.useFakeTimers();
   jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
@@ -153,4 +166,147 @@ test('a live purchase unlocks when Apple cannot answer another ownership check',
   void phone().iap.onPurchase!(purchased);
   await tick();
   expect(pro.isPro()).toBe(true);
+});
+
+test('an empty main cache recovers the previous good file offline', async () => {
+  phone().iap.online = false;
+  putCopy(cache, '');
+  putCopy(`${cache}-backup`, '1 12');
+  const { pro } = open();
+  await pro.startPro();
+  expect(pro.isPro()).toBe(true);
+});
+
+test('refusing a repair write leaves the good backup and damaged bytes readable', async () => {
+  putCopy(cache, '');
+  putCopy(`${cache}-backup`, '1 12');
+  const { pro } = open();
+  const { File } = require('expo-file-system') as { File: typeof import('../../../test-support/native-fakes').FakeFile };
+  const original = File.prototype.move;
+  jest.spyOn(File.prototype, 'move').mockImplementation(function (this: InstanceType<typeof File>, ...args) {
+    if (this.uri.endsWith('.tmp')) return Promise.reject(new Error('rename refused'));
+    return original.apply(this, args);
+  });
+  await pro.startPro();
+  await tick();
+  expect(readCopy(`${cache}-backup`)).toBe('1 12');
+  expect([...phone().files.keys()].filter(p => p.includes('.unreadable-')).map(readCopy)).toContain('');
+});
+
+test('repair keeps the bytes of both damaged cache files', async () => {
+  putCopy(cache, 'torn main');
+  putCopy(`${cache}-backup`, 'torn backup');
+  const { pro } = open();
+  await pro.startPro();
+  await tick();
+  const saved = [...phone().files.keys()].filter(p => p.includes('.unreadable-')).map(readCopy);
+  expect(saved).toEqual(expect.arrayContaining(['torn main', 'torn backup']));
+});
+
+test('a timed-out older keychain write cannot land after a newer decision', async () => {
+  open();
+  const { writeSecret } = require('../secret.native') as typeof import('../secret.native');
+  const old = deferred<void>();
+  const write = secureStoreModule().setItemAsync;
+  mockSetItem.mockImplementationOnce(async (key: string, value: string) => { await old.promise; await write(key, value); });
+  void writeSecret('pro', '1 1');
+  await tick(7000);
+  void writeSecret('pro', '0 2');
+  await tick();
+  expect(mockSetItem).toHaveBeenCalledTimes(1);
+  old.resolve();
+  await tick();
+  expect(phone().keychain.get('pro')).toBe('0 2');
+});
+
+test('a late purchase prompt event is checked again after a newer negative store reading', async () => {
+  const { pro, kit } = open();
+  await pro.startPro();
+  await pro.buy();
+  kit.getAvailablePurchases = jest.fn().mockResolvedValue([]);
+  await pro.refresh();
+  await phone().iap.onPurchase!(purchased);
+  expect(kit.getAvailablePurchases).toHaveBeenCalledTimes(2);
+  expect(pro.isPro()).toBe(false);
+});
+
+test('a price change during the buy handoff stops the native purchase sheet', async () => {
+  const { pro, kit } = open();
+  await pro.startPro();
+  kit.requestPurchase = jest.fn(async () => {});
+  const buy = pro.buy();
+  void pro.loadPrice();
+  await buy;
+  expect(kit.requestPurchase).not.toHaveBeenCalled();
+});
+
+test('a stalled preservation job shows the save warning after three seconds', async () => {
+  phone().keychainWriteFail = true;
+  putCopy(cache, 'broken primary');
+  const { pro } = open();
+  const { File } = require('expo-file-system') as { File: typeof import('../../../test-support/native-fakes').FakeFile };
+  const resume = deferred<void>();
+  jest.spyOn(File.prototype, 'move').mockImplementationOnce(() => resume.promise);
+  void pro.startPro();
+  await tick(2500);
+  expect(pro._state().cacheWarning).toBeFalsy();
+  await tick(2000);
+  expect(pro._state().cacheWarning).toBe(true);
+});
+
+test('saving a refund updates the recovery copy as well', async () => {
+  phone().iap.owned = true;
+  const { pro } = open();
+  await pro.startPro();
+  await tick();
+  phone().iap.owned = false;
+  await pro.refresh();
+  await tick();
+  expect(readCopy(`${cache}-backup`)).toMatch(/^0 \d+$/);
+});
+
+test('the save warning keeps the original clock across a newer decision and clears on recovery', async () => {
+  const { pro, kit } = open();
+  await pro.startPro();
+  phone().holdWrites = 'pro-cache';
+  phone().keychainWriteFail = true;
+  void phone().iap.onPurchase!(purchased);
+  await tick(2400);
+  kit.getAvailablePurchases = async () => [];
+  await pro.refresh();
+  await tick(700);
+  expect(pro._state().cacheWarning).toBe(true);
+  phone().holdWrites = null;
+  phone().keychainWriteFail = false;
+  await tick(3500);
+  await pro.retryProSave();
+  expect(pro._state().cacheWarning).toBe(false);
+});
+
+test('an earlier ownership answer cannot win over a newer successful answer in seeded interleavings', async () => {
+  let random = 0x7173;
+  for (let run = 0; run < 12; run++) {
+    resetPhone();
+    const { pro, kit } = open();
+    await pro.startPro();
+    const replies = [deferred<unknown[]>(), deferred<unknown[]>(), deferred<unknown[]>()];
+    kit.getAvailablePurchases = jest.fn()
+      .mockReturnValueOnce(replies[0].promise)
+      .mockReturnValueOnce(replies[1].promise)
+      .mockReturnValueOnce(replies[2].promise);
+    for (const _reply of replies) { void pro.refresh(); await tick(); }
+    const order = [0, 1, 2];
+    for (let i = order.length - 1; i > 0; i--) {
+      random = (Math.imul(1664525, random) + 1013904223) >>> 0;
+      const j = (random >>> 8) % (i + 1);
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    let newest = -1;
+    for (const i of order) {
+      replies[i].resolve(i === 1 ? [] : [purchased]);
+      await tick();
+      newest = Math.max(newest, i);
+      expect(pro.isPro()).toBe(newest !== 1);
+    }
+  }
 });

@@ -8,6 +8,10 @@ const mockTags = jest.fn();
 jest.mock('../tags', () => ({ readTags: (...args: unknown[]) => mockTags(...args) }));
 
 import { appGoes, DOCS, fakeReadTags, flush, hasFile, phone, putFile, resetPhone } from '../../../test-support/native-fakes';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { makeBackup } from '../backup';
 
 function open() {
   jest.resetModules();
@@ -46,6 +50,7 @@ test('a missing recording hides without erasing its place and bookmark, even acr
   await I.scan();
   expect(S.getBooks()[0].parts.map(p => p.file)).toEqual(['Two/02.mp3']);
   expect(phone().db.bookmarks.get(mark.id)).toEqual(mark);
+  expect(JSON.parse(makeBackup(S.getData())).bookmarks).toHaveLength(1);
   ({ S, I } = open());
   putFile('Two/01.mp3', { title: 'First', duration: 200 });
   await I.scan();
@@ -111,4 +116,32 @@ test('a destructive check already in flight is invalidated by leaving and return
   release();
   await check;
   expect(hasFile('Book.mp3')).toBe(true);
+});
+
+test('a delete only removes the files counted at confirmation', async () => {
+  const { S, I } = open();
+  putFile('Two/01.mp3', { title: 'First', duration: 200 });
+  await I.scan();
+  const displayed = S.getBooks()[0];
+  putFile('Two/02.mp3', { title: 'Second', duration: 200 });
+  await I.deleteBookFiles(displayed);
+  expect(hasFile('Two/01.mp3')).toBe(false);
+  expect(hasFile('Two/02.mp3')).toBe(true);
+});
+
+test('a failed recording check keeps the file and asks to try again', async () => {
+  const { S, I } = open();
+  putFile('Book.mp3', { title: 'Book', duration: 200 });
+  await I.scan();
+  mockTags.mockRejectedValueOnce(new Error('provider refused'));
+  await expect(I.deleteBookFiles(S.getBooks()[0])).rejects.toThrow(/Try again/);
+  expect(hasFile('Book.mp3')).toBe(true);
+});
+
+test('the library has one state writer, including read recovery and quiet progress', () => {
+  const src = readFileSync(join(__dirname, '../store.ts'), 'utf8');
+  expect(src.match(/^\s*(?:let )?data(?:\.[a-z]+|: Data)?\s*=(?!=).+$/gm)?.map(line => line.trim())).toEqual([
+    'let data: Data = firstRead();',
+    'data = { ...data, ...next };',
+  ]);
 });

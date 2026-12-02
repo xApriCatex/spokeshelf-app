@@ -38,6 +38,7 @@ export function isPro() {
 export async function startPro() {}
 export async function loadPrice() {}
 export async function refresh() {}
+export async function retryProSave() {}
 
 export async function buy() {
   set({ status: 'owned' });

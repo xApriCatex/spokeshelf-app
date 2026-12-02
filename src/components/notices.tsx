@@ -4,6 +4,7 @@ import { AccessibilityInfo, Platform, Pressable, StyleSheet, Text, View } from '
 
 import { useClock } from '@/components/ui';
 import { scan } from '@/lib/importer';
+import { retryProSave, usePro } from '@/lib/pro';
 import { dismissProblem, retrySaving, useNotices } from '@/lib/store';
 import { F, themed } from '@/theme';
 
@@ -19,13 +20,16 @@ const fresh = (at: number, now: number, ms: number) => at <= now + 2000 && now -
  * the root) only show it, so VoiceOver never hears a message twice. */
 export function Notices({ silent }: { silent?: boolean } = {}) {
   const n = useNotices();
+  const pro = usePro();
   const now = useClock(1000);
   const flash = n.flash && fresh(n.flash.at, now, 5000) ? n.flash : null;
   const st = useSt();
   // VoiceOver ignores accessibilityLiveRegion (Android only), so each new message is spoken once on iOS.
-  const failed = n.saveFailed || n.placeFailed;
+  const libraryFailed = n.saveFailed || n.placeFailed;
+  const failed = libraryFailed || pro.cacheWarning;
   const spoken = failed ? 'saveFailed' : n.readFailed ? 'readFailed' : n.problem ? `problem:${n.problem}` : flash ? `flash:${flash.at}` : '';
-  const words = failed ? SAVE_FAILED_BAR : n.readFailed ? READ_FAILED_BAR : n.problem ? problemText(n.problem) : flash ? flash.text : '';
+  const words = libraryFailed ? SAVE_FAILED_BAR : pro.cacheWarning ? "Couldn't finish saving your Pro access. Tap Try again."
+    : n.readFailed ? READ_FAILED_BAR : n.problem ? problemText(n.problem) : flash ? flash.text : '';
   useEffect(() => {
     if (spoken && !silent && Platform.OS !== 'android') AccessibilityInfo.announceForAccessibility(words);
   }, [spoken]); // eslint-disable-line react-hooks/exhaustive-deps -- once per message, not on every tick
@@ -33,7 +37,10 @@ export function Notices({ silent }: { silent?: boolean } = {}) {
     return (
       <View style={st.bar} accessibilityLiveRegion="polite">
         <Text style={st.text}>{words}</Text>
-        <Pressable onPress={() => { if (retrySaving()) void scan(); }} accessibilityRole="button" accessibilityLabel="Try again" hitSlop={12}>
+        <Pressable onPress={() => {
+          if (pro.cacheWarning) void retryProSave();
+          if ((libraryFailed || n.readFailed) && retrySaving()) void scan();
+        }} accessibilityRole="button" accessibilityLabel="Try again" hitSlop={12}>
           <Text style={[st.text, st.action]}>Try again</Text>
         </Pressable>
       </View>
