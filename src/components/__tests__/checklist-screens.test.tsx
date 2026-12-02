@@ -55,10 +55,10 @@ beforeEach(() => {
 });
 
 test.each([
-  ['empty library', <Library />], ['empty bookmarks', <Bookmarks />], ['missing book', <BookScreen />],
-  ['settings', <Settings />], ['privacy', <Privacy />], ['paywall', <Pro />], ['unknown link', <NotFound />],
-])('the root shows each blocked saving state over %s', async (_name, route) => {
-  mockRoute = route;
+  ['empty library', Library], ['empty bookmarks', Bookmarks], ['missing book', BookScreen],
+  ['settings', Settings], ['privacy', Privacy], ['paywall', Pro], ['unknown link', NotFound],
+] as const)('the root shows each blocked saving state over %s', async (_name, Route) => {
+  mockRoute = <Route />;
   const tree = await render(<Root />);
   for (const [state, text] of [
     ['readFailed', /couldn't open your library/], ['indexUnreadable', /couldn't read part/],
