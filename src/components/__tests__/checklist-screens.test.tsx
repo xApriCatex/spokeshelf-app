@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react-native';
+import { fireEvent, render, screen } from '@testing-library/react-native';
 import type { ReactElement } from 'react';
 
 import BookScreen from '../../app/book/[key]';
@@ -20,6 +20,13 @@ const mockPrice = { pro: false, price: null as string | null, product: 'loading'
 let mockRoute: ReactElement | null = null;
 let mockBooks: Book[] = [];
 const mockPlayer = { key: null as string | null, time: 0, playing: false, failed: false, sleepAt: null };
+const mockSkipBy = jest.fn();
+const mockSetSetting = jest.fn();
+let mockLivePro = false;
+const mockBook = () => books([{
+  file: 'book.mp3', id: 'audio', size: 200, title: 'A book', artist: null, album: null, albumArtist: null, trackNo: null,
+  discNo: null, year: null, genre: null, duration: 100, art: null, playable: true, addedAt: 1,
+}]);
 jest.mock('expo-router', () => ({
   DefaultTheme: { colors: {} }, DarkTheme: { colors: {} },
   ThemeProvider: ({ children }: { children: ReactElement }) => children,
@@ -33,25 +40,36 @@ jest.mock('@/lib/importer', () => ({
   useScanProgress: () => mockScan, scan: jest.fn(async () => 'ok'), watchFolder: () => () => {}, tidyCovers: () => {},
 }));
 jest.mock('@/lib/pro', () => ({
-  ...jest.requireActual('@/lib/pro-common'), usePro: () => mockPrice, loadPrice: jest.fn(), buy: jest.fn(), startPro: jest.fn(),
+  ...jest.requireActual('@/lib/pro-common'), usePro: () => mockPrice, isPro: () => mockLivePro,
+  loadPrice: jest.fn(), buy: jest.fn(), startPro: jest.fn(),
 }));
 jest.mock('@/lib/store', () => ({
   useNotices: () => mockNotice, useBooks: () => mockBooks, getBooks: () => mockBooks, useData: () => mockBlank(),
-  skipLengths: () => ({ back: 15, forward: 30 }), ownSpeedOn: () => false,
+  skipLengths: (_settings?: unknown, pro = mockLivePro) => ({ back: pro ? 60 : 15, forward: pro ? 90 : 30 }),
+  ownSpeedOn: () => false, setSetting: (...args: unknown[]) => mockSetSetting(...args),
   retrySaving: jest.fn(() => true),
 }));
-jest.mock('@/lib/player', () => ({ useNow: () => mockPlayer, startPlayer: jest.fn() }));
+jest.mock('@/lib/player', () => ({ useNow: () => mockPlayer, startPlayer: jest.fn(), skipBy: (...args: unknown[]) => mockSkipBy(...args) }));
 jest.mock('@/lib/share', () => ({ sweepShares: jest.fn() }));
-jest.mock('@/components/books', () => ({
-  IconButton: () => null, BookRow: () => null, MiniPlayer: () => null, Art: () => null, useSt: () => ({}),
-}));
+jest.mock('@/components/books', () => {
+  const { createElement } = jest.requireActual('react');
+  const { Pressable } = jest.requireActual('react-native');
+  return {
+    IconButton: ({ label, onPress }: { label: string; onPress: () => void }) =>
+      createElement(Pressable, { accessibilityLabel: label, accessibilityRole: 'button', onPress }),
+    BookRow: () => null, MiniPlayer: () => null, Art: () => null, useSt: () => ({}),
+  };
+});
 
 beforeEach(() => {
   Object.assign(mockNotice, { readFailed: false, indexUnreadable: false, saveFailed: false, placeFailed: false });
   Object.assign(mockScan, { busy: false, checked: true });
-  Object.assign(mockPrice, { price: null, product: 'loading' });
+  Object.assign(mockPrice, { price: null, product: 'loading', pro: false });
   Object.assign(mockPlayer, { key: null, failed: false });
   mockBooks = [];
+  mockLivePro = false;
+  mockSkipBy.mockClear();
+  mockSetSetting.mockClear();
 });
 
 test.each([
@@ -81,14 +99,31 @@ test('the player sheet shows the saving warning even with nothing playing', asyn
 });
 
 test.each([false, true])('the player sheet shows the library warning while a book is open (playback failed = %s)', async failed => {
-  mockBooks = books([{
-    file: 'book.mp3', id: 'audio', size: 200, title: 'A book', artist: null, album: null, albumArtist: null, trackNo: null,
-    discNo: null, year: null, genre: null, duration: 100, art: null, playable: true, addedAt: 1,
-  }]);
+  mockBooks = mockBook();
   Object.assign(mockPlayer, { key: mockBooks[0].key, failed });
   mockNotice.readFailed = true;
   await render(<Now />);
   expect(screen.getByText(/couldn't open your library/)).toBeTruthy();
+});
+
+test('a refund takes effect before old skip buttons redraw', async () => {
+  mockBooks = mockBook();
+  mockPlayer.key = mockBooks[0].key;
+  mockPrice.pro = mockLivePro = true;
+  await render(<Now />);
+  mockLivePro = false;
+  await fireEvent.press(screen.getByRole('button', { name: 'Back 60 seconds' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Forward 90 seconds' }));
+  expect(mockSkipBy.mock.calls).toEqual([[-15], [30]]);
+});
+
+test('a purchase takes effect before old settings buttons redraw', async () => {
+  await render(<Settings />);
+  mockLivePro = true;
+  await fireEvent.press(screen.getByText('Moss · Pro'));
+  expect(mockSetSetting).toHaveBeenCalledWith('theme', 'moss');
+  await fireEvent.press(screen.getAllByText('90 sec · Pro')[0]);
+  expect(mockSetSetting).toHaveBeenCalledWith('skipBack', 90);
 });
 
 test('a failed save has priority over the unread library warning', async () => {
