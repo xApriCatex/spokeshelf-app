@@ -67,11 +67,9 @@ function revoke() {
 }
 
 // ---- the remembered answer, for an offline start ----
-// Kept twice: in the keychain (it outlives a reinstall) and in a small file in Application Support, written whole
-// (a temporary file, then renamed). Every decision carries a revision that only goes up, and the start reads the newest
-// copy, so one copy that failed to save can never bring back an older answer (a refund undone, a purchase lost).
-// All writes go through one queue in decision order and always write the newest decision, so an older write can never
-// finish after a newer one. A copy that failed is tried again at every check until it holds the newest decision.
+// The keychain survives reinstall. Application Support holds the current answer and a recovery copy for interrupted
+// swaps. Every decision has a revision, and each storage destination serializes its writes. Startup picks the newest
+// readable answer and a check retries any copy still behind.
 const cacheFile = (backup = false) => new File(support(), backup ? 'pro-cache-backup' : 'pro-cache');
 type Decision = { v: '0' | '1'; rev: number };
 let latest: Decision | null = null;
@@ -180,7 +178,14 @@ function persist(): Promise<void> {
   });
   return copying;
 }
-export const retryProSave = persist;
+export async function retryProSave() {
+  if (copying) await copying;
+  const retry = () => unsaved() ? persist() : Promise.resolve();
+  if (!moveInProgress) return retry();
+  // Keep the retry queued if the raw file move outlasted its wait. The UI is free while that move settles.
+  const afterMove = moveInProgress.then(retry, retry);
+  await limited(() => afterMove, undefined, FILE_MS);
+}
 
 /** Records a new decision; resolves once both copies were tried with it. */
 function remember(v: '0' | '1'): Promise<void> {
