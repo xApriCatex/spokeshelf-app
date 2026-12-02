@@ -8,7 +8,7 @@ jest.mock('../pro', () => jest.requireActual('../../../test-support/native-fakes
 const mockTags = jest.fn();
 jest.mock('../tags', () => ({ readTags: (...args: unknown[]) => mockTags(...args) }));
 
-import { appGoes, DOCS, fakeReadTags, flush, hasFile, phone, putFile, resetPhone } from '../../../test-support/native-fakes';
+import { appGoes, DOCS, fakeReadTags, flush, hasFile, phone, putFile, renameFile, resetPhone } from '../../../test-support/native-fakes';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -140,6 +140,39 @@ test('a failed recording check keeps the file and asks to try again', async () =
   await I.scan();
   mockTags.mockRejectedValueOnce(new Error('provider refused'));
   await expect(I.deleteBookFiles(S.getBooks()[0])).rejects.toThrow(/Try again/);
+  expect(hasFile('Book.mp3')).toBe(true);
+});
+
+test('a file restored during tag reads stays visible when an older listing omitted it', async () => {
+  const { S, I } = open();
+  putFile('First.mp3', { title: 'First', duration: 200 }, 10);
+  putFile('Moved.mp3', { title: 'Moved', duration: 300 });
+  await I.scan();
+  renameFile('Moved.mp3', 'Sub/Moved.mp3');
+  const path = `${DOCS}/First.mp3`;
+  const restored = phone().files.get(path)!;
+  phone().files.delete(path);
+  const release = holdTags();
+  const scan = I.scan();
+  await flush();
+  phone().files.set(path, restored);
+  release();
+  await scan;
+  expect(S.getData().tracks.map(t => t.file)).toEqual(expect.arrayContaining(['First.mp3', 'Sub/Moved.mp3']));
+});
+
+test('a newer recording identity at the same path cannot be deleted by the check already out', async () => {
+  const { S, I } = open();
+  putFile('Book.mp3', { title: 'Book', duration: 200 });
+  await I.scan();
+  const displayed = S.getBooks()[0];
+  const release = holdTags();
+  const deleting = I.deleteBookFiles(displayed);
+  const check = expect(deleting).rejects.toThrow(/changed/);
+  await flush(30);
+  S.applyScan([{ ...displayed.parts[0], print: 'a-newer-print' }], []);
+  release();
+  await check;
   expect(hasFile('Book.mp3')).toBe(true);
 });
 

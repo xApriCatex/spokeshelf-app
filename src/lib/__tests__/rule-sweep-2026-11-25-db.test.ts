@@ -90,3 +90,18 @@ test('a damaged index row leaves healthy rows visible and blocks updates to the 
   expect(check.prepare("SELECT chapters FROM track WHERE id = 'a'").get()).toEqual({ chapters: '[' });
   check.close();
 });
+
+test('the archive and its bookmark survive a restart and another recording at the same path', () => {
+  const old = track('old', 'A.mp3');
+  const db = open();
+  db.putTracks([old]);
+  db.putBookmark(mark('m', old.id, 'private'));
+  db.batch(() => {
+    db.hideTracks([old]);
+    db.putTracks([track('new', 'A.mp3')]);
+  });
+  const reopened = open().loadAll();
+  expect(reopened.tracks.map(t => t.id)).toEqual(['new']);
+  expect(reopened.missing?.map(t => t.id)).toEqual(['old']);
+  expect(reopened.bookmarks).toEqual([mark('m', old.id, 'private')]);
+});
