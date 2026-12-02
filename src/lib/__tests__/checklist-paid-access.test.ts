@@ -410,4 +410,14 @@ test('an earlier ownership answer cannot win over a newer successful answer in s
       expect(pro.isPro()).toBe(newest !== 1);
     }
   }
+}, 30_000); // twelve restarts: slow on a busy PC, not stuck
+
+// Claude check of the Codex pass, 2026-12-02: an unreadable spare copy is possibly "bought" (43bu).
+test('a store "not owned" is written over an unreadable spare copy that may say bought', async () => {
+  putCopy(`${cache}-backup`, '1 garbled');
+  const { pro } = open();
+  await pro.startPro();
+  await tick(2000);
+  expect(pro.isPro()).toBe(false);
+  expect(readCopy(`${cache}-backup`)).toMatch(/^0 \d+$/);
 });

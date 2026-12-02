@@ -215,3 +215,64 @@ test('starting a book over cancels a queued older place only once the reset is s
   S.retryUnsaved();
   expect(S.getData().progress).toEqual([]);
 });
+
+// Claude check of the Codex pass, 2026-12-02: fixes that no earlier test noticed when taken out on their own.
+test('a refused save of a choice raises the saving warning until Try again works', () => {
+  const { S, I } = open();
+  void I;
+  phone().db.fail = true;
+  expect(() => S.setSetting('speed', 1.5)).toThrow();
+  phone().db.fail = false;
+  expect(S.savingBlocked()).toBe(true);
+  expect(S.retrySaving()).toBe(true);
+  expect(S.savingBlocked()).toBe(false);
+});
+
+test('a place owed for a recording that then goes missing is kept and saved, never dropped', async () => {
+  const { S, I } = open();
+  putFile('Two/01.mp3', { title: 'First', duration: 200 });
+  putFile('Two/02.mp3', { title: 'Second', duration: 200 });
+  await I.scan();
+  const book = S.getBooks()[0];
+  const part = book.parts[0];
+  phone().db.fail = true;
+  S.saveProgress(book, part.id, 45, { quiet: true });
+  phone().db.fail = false;
+  phone().files.delete(`${DOCS}/Two/01.mp3`);
+  await I.scan();
+  S.retryUnsaved();
+  expect(S.placeUnsaved()).toBe(false);
+  expect([...phone().db.progress.values()]).toEqual([expect.objectContaining({ part: part.id, at: 45 })]);
+});
+
+test('another recording with the same name and size, tags unreadable, never inherits the old place', async () => {
+  const { S, I } = open();
+  putFile('A/Book.mp3', { title: 'One', duration: 200 });
+  await I.scan();
+  const old = S.getBooks()[0].parts[0];
+  const mark = S.addBookmark(old.id, 39);
+  phone().files.delete(`${DOCS}/A/Book.mp3`);
+  putFile('B/Book.mp3', { title: 'Two', duration: 200 });
+  mockTags.mockRejectedValueOnce(new Error('tags unreadable'));
+  await I.scan();
+  const now = S.getBooks().flatMap(b => b.parts);
+  expect(now.map(p => p.file)).toEqual(['B/Book.mp3']);
+  expect(now[0].id).not.toBe(old.id);
+  expect(phone().db.bookmarks.get(mark.id)).toEqual(mark);
+});
+
+test('the cover sweep keeps the picture of a recording that is only missing for now', async () => {
+  const { S, I } = open();
+  putFile('Book.mp3', { title: 'Book', duration: 200 });
+  await I.scan();
+  const { covers } = require('../paths.native') as typeof import('../paths.native');
+  covers().create();
+  const cover = `${covers().uri}/kept.jpg`;
+  phone().files.set(cover, { bytes: new Uint8Array([1]), mtime: ++phone().clock });
+  S.applyScan([{ ...S.getData().tracks[0], art: 'kept.jpg' }], []);
+  phone().files.delete(`${DOCS}/Book.mp3`);
+  await I.scan();
+  expect(S.getBooks()).toEqual([]);
+  I.tidyCovers();
+  expect(phone().files.has(cover)).toBe(true);
+});
