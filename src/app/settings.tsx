@@ -9,7 +9,7 @@ import { runImport } from '@/components/books';
 import { Body, Chip, Chips, Group, H2, Muted, Row, Screen } from '@/components/ui';
 import { backupName, makeBackup, restoreBackup } from '@/lib/backup';
 import { scan, useScanProgress } from '@/lib/importer';
-import { usePro } from '@/lib/pro';
+import { isPro, usePro } from '@/lib/pro';
 import * as P from '@/lib/player';
 import { pickText, shareText } from '@/lib/share';
 import { needsPro, SKIPS, themeInUse } from '@/lib/model';
@@ -24,12 +24,12 @@ export default function Settings() {
   const progress = useScanProgress();
 
   const pickTheme = (t: (typeof THEME_NAMES)[number][0]) => {
-    if (needsPro('theme', t) && !pro) { router.push('/pro'); return; }
+    if (needsPro('theme', t) && !isPro()) { router.push('/pro'); return; }
     attempt(() => setSetting('theme', t), "Couldn't change the theme");
   };
 
   const pickSkip = (key: 'skipBack' | 'skipForward', v: number) => {
-    if (needsPro(key, v) && !pro) { router.push('/pro'); return; } // the free 15 and 30 stay a tap away
+    if (needsPro(key, v) && !isPro()) { router.push('/pro'); return; } // the free 15 and 30 stay a tap away
     attempt(() => setSetting(key, v), "Couldn't change the skip length");
   };
 

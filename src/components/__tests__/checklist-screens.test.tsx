@@ -31,7 +31,7 @@ jest.mock('expo-router', () => ({
   DefaultTheme: { colors: {} }, DarkTheme: { colors: {} },
   ThemeProvider: ({ children }: { children: ReactElement }) => children,
   Stack: Object.assign(() => mockRoute, { Screen: () => null }), useLocalSearchParams: () => ({ key: 'book' }),
-  router: { back: jest.fn(), replace: jest.fn() }, useFocusEffect: jest.fn(),
+  router: { back: jest.fn(), replace: jest.fn(), push: jest.fn() }, useFocusEffect: jest.fn(),
 }));
 jest.mock('react-native-safe-area-context', () => ({
   ...jest.requireActual('react-native-safe-area-context'), useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
