@@ -226,7 +226,6 @@ test.each(['temporary write', 'preservation move', 'main replacement', 'recovery
     const { pro } = open();
     const { File } = require('expo-file-system') as { File: typeof import('../../../test-support/native-fakes').FakeFile };
     const move = File.prototype.move;
-    const copy = File.prototype.copy;
     if (step === 'temporary write') phone().failWrites = 'pro-cache';
     if (step === 'preservation move' || step === 'main replacement') {
       jest.spyOn(File.prototype, 'move').mockImplementation(function (this: InstanceType<typeof File>, ...args) {
@@ -236,11 +235,10 @@ test.each(['temporary write', 'preservation move', 'main replacement', 'recovery
       });
     }
     if (step === 'recovery update') {
-      jest.spyOn(File.prototype, 'copy').mockImplementation(function (this: InstanceType<typeof File>, ...args) {
+      jest.spyOn(File.prototype, 'copy').mockImplementation(async () => {
         // Simulate a native overwrite that removes its destination before reporting the failure.
         phone().files.delete(`${cache}-backup`);
-        void copy;
-        return Promise.reject(new Error(step));
+        throw new Error(step);
       });
       // The next authoritative decision must update both file slots.
       phone().iap.online = true;
