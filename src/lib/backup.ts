@@ -27,7 +27,7 @@ const looseKey = (p: { title: string; album: string | null; duration: number | n
 export function makeBackup(d: Pick<Data, 'tracks' | 'progress' | 'bookmarks'>, now = Date.now()): string {
   const parts: Part[] = [];
   const at = new Map<string, number>();
-  const byId = new Map(d.tracks.map(t => [t.id, t]));
+  const byId = new Map([...(d.missing ?? []), ...d.tracks].map(t => [t.id, t]));
   const ref = (id: string): number | null => {
     const t = byId.get(id);
     if (!t) return null;

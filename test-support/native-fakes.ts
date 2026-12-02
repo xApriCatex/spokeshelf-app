@@ -194,11 +194,14 @@ export const dbModule = () => {
     loadProblem: () => d().problem,
     loadAll: () => {
       if (d().failRead) throw new Error('database locked');
-      return { tracks: [...d().tracks.values()], progress: [...d().progress.values()], bookmarks: [...d().bookmarks.values()],
+      const tracks = [...d().tracks.values()];
+      return { tracks: tracks.filter(t => !t.missing), missing: tracks.filter(t => t.missing).map(({ missing: _, ...t }) => t),
+        progress: [...d().progress.values()], bookmarks: [...d().bookmarks.values()],
         settings: { ...DEFAULT_SETTINGS, bookSpeed: {}, ...d().settings } };
     },
     putTracks: (ts: readonly Row[]) => { guard(); ts.forEach(t => d().tracks.set(t.id, t)); },
     delTracks: (ids: readonly string[]) => del(d().tracks, ids),
+    hideTracks: (ts: readonly Row[]) => { guard(); ts.forEach(t => d().tracks.set(t.id, { ...t, missing: true })); },
     putProgress: (p: Row) => { guard(); d().progress.set(p.id, p); },
     delProgress: (ids: readonly string[]) => del(d().progress, ids),
     putBookmark: (m: Row) => { guard(); d().bookmarks.set(m.id, m); },

@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from 'react';
 
 import * as db from './db';
-import { type Book, type Bookmark, bookOfPart, books, type Progress, progressFor, type Track } from './library';
+import { type Book, type Bookmark, books, type Progress, progressFor, type Track } from './library';
 import { blank, type Data, DEFAULT_SETTINGS, needsPro, newId, okSpeed, ownSpeedActive, type Settings, themeInUse } from './model';
 import { isPro, NEEDS_PRO } from './pro';
 
@@ -17,7 +17,7 @@ let justRecovered = false;
 function store<T>(step: () => T): T {
   if (readFailed && !retryRead()) throw new Error(READ_FAILED);
   if (justRecovered) { justRecovered = false; throw new Error(READ_BACK); }
-  try { return step(); } catch (e) { console.warn('storage', e); throw new Error(SAVE_FAILED); }
+  try { return step(); } catch (e) { console.warn('storage', e); saveWarning(); throw new Error(SAVE_FAILED); }
 }
 
 function firstRead(): Data {
@@ -28,16 +28,17 @@ const listeners = new Set<() => void>();
 
 export function retryRead(): boolean {
   if (!readFailed) return true;
-  try { data = db.loadAll(); } catch { return false; }
+  let loaded: Data;
+  try { loaded = db.loadAll(); } catch { return false; }
   readFailed = false; justRecovered = true;
   setNotice({ readFailed: false, problem: db.loadProblem() });
-  listeners.forEach(l => l());
+  commit(loaded);
   return true;
 }
 
-function commit(next: Partial<Data>) {
+function commit(next: Partial<Data>, quiet = false) {
   data = { ...data, ...next };
-  listeners.forEach(l => l());
+  if (!quiet) listeners.forEach(l => l());
 }
 
 function subscribe(l: () => void) {
@@ -60,50 +61,57 @@ export function getBooks(): Book[] {
 export const useBooks = (): Book[] => useSyncExternalStore(subscribe, getBooks, getBooks);
 export const getBook = (key: string) => getBooks().find(b => b.key === key);
 
-type Notice = { flash: { text: string; at: number } | null; problem: number; readFailed: boolean };
-let notice: Notice = { flash: null, problem: readFailed ? 0 : db.loadProblem(), readFailed };
+type Notice = { flash: { text: string; at: number } | null; problem: number; readFailed: boolean; saveFailed: boolean; placeFailed: boolean };
+let notice: Notice = { flash: null, problem: readFailed ? 0 : db.loadProblem(), readFailed, saveFailed: false, placeFailed: false };
 function setNotice(n: Partial<Notice>) { notice = { ...notice, ...n }; }
 export const useNotices = (): Notice => useSyncExternalStore(subscribe, () => notice, () => notice);
 export function dismissProblem() { setNotice({ problem: 0 }); commit({}); }
 export function setFlash(text: string) { setNotice({ flash: { text, at: Date.now() } }); commit({}); }
+function saveWarning() {
+  if (!notice.saveFailed) { setNotice({ saveFailed: true }); commit({}); }
+}
+export const savingBlocked = () => readFailed || notice.saveFailed || placeUnsaved();
+export function retrySaving(): boolean {
+  if (!retryRead()) return false;
+  justRecovered = false; // an explicit retry did not build a change from the unread stand-in
+  try { retryUnsaved(); } catch { return false; }
+  if (notice.saveFailed) { setNotice({ saveFailed: false }); commit({}); }
+  return true;
+}
 
 // ---- files ----
-/**
- * The result of a folder scan: rows to add or update, and files that are gone. A gone file takes its bookmarks with
- * it; progress in it moves to the start of what is left of its book, or goes if the whole book is gone.
- */
+/** An absent recording leaves the visible library. Its identity and choices remain available if it returns. */
 export function applyScan(put: readonly Track[], gone: readonly string[]) {
   if (!put.length && !gone.length) return;
   const goneSet = new Set(gone);
   const putIds = new Set(put.map(t => t.id));
   const tracks = [...data.tracks.filter(t => !putIds.has(t.id) && !goneSet.has(t.id)), ...put];
-  const after = books(tracks);
-  const before = getBooks();
-  const delP: string[] = [];
-  const movedP: Progress[] = [];
-  for (const p of data.progress) {
-    if (!goneSet.has(p.part)) continue;
-    // What was left of the same book: its first remaining part, from the start (a deleted CD is not a finished book).
-    const was = bookOfPart(before, p.part);
-    const left = was && after.find(b => b.parts.some(x => was.parts.some(y => y.id === x.id)));
-    if (left) movedP.push({ ...p, part: left.parts[0].id, at: 0, updatedAt: Date.now() });
-    else delP.push(p.id);
-  }
-  const delM = data.bookmarks.filter(m => goneSet.has(m.part)).map(m => m.id);
-  const current = data.settings.current && goneSet.has(data.settings.current) ? null : data.settings.current;
+  const hidden = data.tracks.filter(t => goneSet.has(t.id) && !putIds.has(t.id));
+  const missing = [...(data.missing ?? []).filter(t => !putIds.has(t.id)), ...hidden];
   store(() => db.batch(() => {
+    db.hideTracks(hidden);
     db.putTracks(put);
-    db.delTracks(gone);
-    db.delProgress(delP);
-    movedP.forEach(db.putProgress);
-    db.delBookmarks(delM);
+  }));
+  commit({ tracks, missing });
+}
+
+/** Only the explicitly confirmed deletion forgets choices, and only for files actually deleted. */
+export function forgetDeletedParts(ids: readonly string[]) {
+  if (!ids.length) return;
+  const gone = new Set(ids);
+  const progress = data.progress.filter(p => !gone.has(p.part));
+  const bookmarks = data.bookmarks.filter(m => !gone.has(m.part));
+  const current = data.settings.current && gone.has(data.settings.current) ? null : data.settings.current;
+  store(() => db.batch(() => {
+    db.delTracks(ids);
+    db.delProgress(data.progress.filter(p => gone.has(p.part)).map(p => p.id));
+    db.delBookmarks(data.bookmarks.filter(m => gone.has(m.part)).map(m => m.id));
     if (current !== data.settings.current) db.putSetting('current', current);
   }));
-  const moved = new Map(movedP.map(p => [p.id, p]));
   commit({
-    tracks,
-    progress: data.progress.filter(p => !delP.includes(p.id)).map(p => moved.get(p.id) ?? p),
-    bookmarks: data.bookmarks.filter(m => !delM.includes(m.id)),
+    tracks: data.tracks.filter(t => !gone.has(t.id)),
+    progress,
+    bookmarks,
     settings: { ...data.settings, current },
   });
 }
@@ -118,22 +126,28 @@ export function saveProgress(b: Book, part: string, at: number, opts: { quiet?: 
   const old = progressFor(b, data.progress);
   // The place it already has: nothing is written, so the time stays when it was really listened to. Re-stamping an
   // unchanged place as "just now" would make it beat a newer place from a backup (or another phone's) on restore.
-  if (old && opts.finished === undefined && old.part === part && Math.abs(old.at - at) < 1) { if (!readFailed) unsaved.delete(b.key); return; }
+  if (old && opts.finished === undefined && old.part === part && Math.abs(old.at - at) < 1) {
+    if (!readFailed) clearPlace(b.key);
+    return;
+  }
   const now = Date.now();
   const next: Progress = old
     ? { ...old, part, at, updatedAt: now, finished: opts.finished ?? (old.finished && at === old.at && part === old.part) }
     : { id: newId(), part, at, updatedAt: now, startedAt: now, finished: !!opts.finished };
-  const failed = () => unsaved.set(b.key, { key: b.key, part, at, finished: opts.finished });
+  const failed = () => {
+    unsaved.set(b.key, { key: b.key, part, at, finished: opts.finished });
+    if (!notice.placeFailed) { setNotice({ placeFailed: true }); commit({}); }
+  };
   if (opts.quiet) {
     if (readFailed) { failed(); return; }
     try { db.putProgress(next); } catch (e) { console.warn('quiet save', e); failed(); return; } // the next save tries again
-    unsaved.delete(b.key);
-    data.progress = [...data.progress.filter(p => p.id !== next.id), next];
+    commit({ progress: [...data.progress.filter(p => p.id !== next.id), next] }, true);
+    clearPlace(b.key);
     return;
   }
   try { store(() => db.putProgress(next)); } catch (e) { failed(); throw e; } // remembered, so leaving the app tries again
-  unsaved.delete(b.key);
   commit({ progress: [...data.progress.filter(p => p.id !== next.id), next] });
+  clearPlace(b.key);
 }
 
 /**
@@ -141,17 +155,24 @@ export function saveProgress(b: Book, part: string, at: number, opts: { quiet?: 
  * saves, so opening another book never drops one. Tried again by retryUnsaved().
  */
 const unsaved = new Map<string, { key: string; part: string; at: number; finished?: boolean }>();
+function clearPlace(key: string) {
+  unsaved.delete(key);
+  if (!unsaved.size && notice.placeFailed) { setNotice({ placeFailed: false }); commit({}); }
+}
 /** True while any book's place is not yet stored. */
 export const placeUnsaved = () => unsaved.size > 0;
 /** Tries every unsaved place again. Throws in plain words if one still can't be saved. */
 export function retryUnsaved() {
+  if (readFailed) throw new Error(READ_FAILED);
   let err: unknown = null;
   for (const u of [...unsaved.values()]) {
-    const b = getBook(u.key);
-    if (!b || !b.parts.some(p => p.id === u.part)) { unsaved.delete(u.key); continue; } // the book or file is gone
+    const b = getBooks().find(book => book.parts.some(p => p.id === u.part))
+      ?? books(data.missing ?? []).find(book => book.parts.some(p => p.id === u.part));
+    if (!b) continue; // the recording may return
     try { saveProgress(b, u.part, u.at, u.finished === undefined ? {} : { finished: u.finished }); } catch (e) { err = e; }
   }
   if (err) throw err;
+  if (unsaved.size) throw new Error(SAVE_FAILED);
 }
 
 /**

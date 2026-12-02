@@ -7,6 +7,7 @@
 // The scan only reads tags for new or changed files, so a library of thousands opens in a moment.
 import { useSyncExternalStore } from 'react';
 import { requireOptionalNativeModule } from 'expo';
+import { AppState } from 'react-native';
 import { Directory, File } from 'expo-file-system';
 
 import { extOf, freeName, kindOf, safeName, whyNot } from './formats';
@@ -15,7 +16,7 @@ import { newId } from './model';
 import { covers, shelf } from './paths.native';
 import { bookFolder, coverName, freshen, PRINT_BYTES, printOf, printStart, reconcile, replacedRecording, sameRecording, wanted, type Found } from './scan';
 import { loadProblem } from './db';
-import { applyScan, getData, libraryUnreadable, setFlash } from './store';
+import { applyScan, forgetDeletedParts, getData, libraryUnreadable, savingBlocked, setFlash } from './store';
 import { readTags } from './tags';
 
 // ---- progress the screens can show ("Adding files: 120 of 400") ----
@@ -107,18 +108,19 @@ async function printFrom(handle: ReturnType<File['open']>, size: number): Promis
  * The file at this path right now, read again (tags and print) and compared with the row the listener saw: true only
  * when it is surely the same recording. Used right before a delete, so it errs towards keeping the file.
  */
-async function stillTheSame(f: File, t: Track): Promise<boolean> {
+async function stillTheSame(f: File, t: Track): Promise<boolean | null> {
   if (!isFileOf(f, t)) return false;
   let handle: ReturnType<File['open']> | null = null;
   try {
     handle = f.open();
     const tags = await readTags(handle, f.name);
-    if (tags.readFailed) return false;
+    if (tags.readFailed) return null;
     const print = await printFrom(handle, f.size ?? 0);
+    if (!print) return null;
     if (t.print && print !== t.print) return false;
     const now = { file: t.file, title: tags.title, artist: tags.artist, albumArtist: tags.albumArtist, album: tags.album, duration: tags.duration ?? null };
     return sameRecording(now, t);
-  } catch (e) { console.warn('delete check', e); return false; }
+  } catch (e) { console.warn('delete check', e); return null; }
   finally { try { handle?.close(); } catch { /* already closed */ } }
 }
 
@@ -133,7 +135,7 @@ async function emptyInbox(): Promise<number> {
     const kind = kindOf(item.name);
     if (kind === 'not-audio' || kind === 'protected') {
       if (kind === 'protected') setFlash(`${item.name}: ${whyNot(item.name)}`);
-      try { item.delete(); } catch { /* leave it */ }
+      if (!savingBlocked()) { try { item.delete(); } catch { /* leave it */ } }
       continue;
     }
     const name = freeName(safeName(item.name), taken);
@@ -148,6 +150,8 @@ export type ScanOutcome = 'ok' | 'failed' | 'unreadable';
 let running: Promise<ScanOutcome> | null = null;
 let again = false;
 let againFresh = false;
+let folderVersion = 0;
+let foreground = true;
 
 /**
  * Matches the library to the folder. Safe to call often: calls during a scan fold into one more scan after it.
@@ -177,7 +181,11 @@ const BATCH = 25;
 async function scanOnce(fresh: boolean): Promise<ScanOutcome> {
   // Never on the strength of an empty stand-in: every file would look new and lose its place and bookmarks.
   if (libraryUnreadable()) return 'unreadable';
+  const version = folderVersion;
+  const current = () => foreground && folderVersion === version;
+  if (!current()) return 'failed';
   try { await emptyInbox(); } catch (e) { console.warn('inbox', e); }
+  if (!current()) return 'failed';
   let files: { found: Found; file: File }[];
   try {
     files = listAll(shelf());
@@ -190,6 +198,19 @@ async function scanOnce(fresh: boolean): Promise<ScanOutcome> {
   const tracks = getData().tracks;
   const r = reconcile(tracks, files.map(f => f.found));
   const old = new Map(tracks.map(t => [t.id, t]));
+  const stillListed = (row: Track) => {
+    const file = byPath.get(row.file);
+    const listed = filesByPath.get(row.file);
+    return !!file && !!listed && isFileOf(file, row) && row.size === listed.size && row.mtime === listed.mtime;
+  };
+  const filesByPath = new Map(files.map(({ found }) => [found.file, found]));
+  const recover = (row: Track): Track => {
+    const matches = (getData().missing ?? []).filter(t => t.size === row.size && (
+      t.print && row.print ? t.print === row.print
+        : t.file === row.file && t.mtime != null && t.mtime === row.mtime && sameRecording(t, row)
+    ));
+    return matches.length === 1 ? { ...row, ...keep(matches[0]), duration: row.duration ?? matches[0].duration } : row;
+  };
 
   // Moved (same name and size, new folder): kept as the same file unless its tags, once read, say it is another
   // recording, so a different book that happens to share a file name never inherits a place (43m).
@@ -199,7 +220,8 @@ async function scanOnce(fresh: boolean): Promise<ScanOutcome> {
     const file = byPath.get(m.found.file);
     let row: Track | null = null;
     try { row = file ? await readRow(file, m.found.file, keep(was)) : null; } catch (e) { console.warn('move check', e); }
-    if (!row || row.tagsOk === false) put.push({ ...was, file: m.found.file, size: m.found.size });
+    if (!current()) return 'failed';
+    if (!row || row.tagsOk === false) { r.gone.push(m.known); r.added.push(m.found); }
     else if (sameRecording(row, was)) put.push(row);
     else { r.gone.push(m.known); r.added.push(m.found); }
   }
@@ -210,7 +232,8 @@ async function scanOnce(fresh: boolean): Promise<ScanOutcome> {
     const file = byPath.get(m.found.file);
     let row: Track | null = null;
     try { row = file ? await readRow(file, m.found.file, keep(was)) : null; } catch (e) { console.warn('rename check', e); }
-    if (row && sameRecording(row, was)) put.push(row);
+    if (!current()) return 'failed';
+    if (row?.tagsOk !== false && row && sameRecording(row, was)) put.push(row);
     else { r.gone.push(m.known); r.added.push(m.found); }
   }
   const toRead: { path: string; base: Partial<Track> }[] = [
@@ -222,7 +245,10 @@ async function scanOnce(fresh: boolean): Promise<ScanOutcome> {
   const reread = new Set(toRead.map(x => x.base.id).filter((id): id is string => !!id));
   const changedIds = new Set(r.changed.map(c => c.known.id));
   try {
-    applyScan(put, r.gone.map(k => k.id));
+    if (put.some(row => !stillListed(row))) return 'failed';
+    // A listing made before tag reads can be stale even if the watcher hasn't fired yet.
+    const present = put.length || r.maybe.length || r.moved.length ? new Set(listAll(shelf()).map(f => f.found.file)) : new Set(byPath.keys());
+    applyScan(put, r.gone.filter(k => !present.has(k.file)).map(k => k.id));
   } catch (e) {
     console.warn('scan save', e);
     setProgress({ busy: false, error: e instanceof Error ? e.message : 'Some files could not be added. Try again.' });
@@ -237,18 +263,20 @@ async function scanOnce(fresh: boolean): Promise<ScanOutcome> {
       const { path, base } = toRead[i];
       const file = byPath.get(path) ?? byPath.get(old.get(base.id ?? '')?.file ?? '');
       let row = file ? await readRow(file, path, base) : null;
+      if (!current()) { setProgress({ busy: false }); return 'failed'; }
+      if (row && !stillListed(row)) continue;
       // Same path, but another recording (another length, or tags that share nothing with the old file's): the file
       // was replaced by a different one, so it starts fresh and the old file's place and bookmarks go with the old
       // file (43m). A tag edit keeps the length and some of the tags.
       const was = base.id ? old.get(base.id) : undefined;
       if (row && was && changedIds.has(was.id) && replacedRecording(was, row)) {
-        row = { ...row, id: newId(), addedAt: Date.now() };
-        if (getData().tracks.some(t => t.id === was.id)) applyScan([row], [was.id]);
+        row = recover({ ...row, id: newId(), addedAt: Date.now(), duration: row.duration === was.duration ? null : row.duration });
+        if (getData().tracks.includes(was)) applyScan([row], [was.id]);
         row = null;
       }
-      if (row) batch.push(row);
+      if (row) batch.push(base.id ? row : recover(row));
       if (batch.length >= BATCH || i === toRead.length - 1) {
-        applyScan(freshen(batch, getData().tracks, reread), []); // the library fills in as it goes
+        applyScan(freshen(batch.filter(stillListed), getData().tracks, reread), []); // the library fills in as it goes
         batch = [];
         setProgress({ done: i + 1 });
       }
@@ -268,10 +296,10 @@ const keep = (t: Track): Partial<Track> => ({ id: t.id, addedAt: t.addedAt, dura
 /** Removes cover pictures no file uses any more. */
 export function tidyCovers() {
   // Not while a scan runs: covers it has just saved belong to files it hasn't stored yet.
-  if (libraryUnreadable() || running) return;
+  if (savingBlocked() || running) return;
   // Rule 43dh: a saved row that couldn't be read may be the one using a cover, so with any doubt nothing is deleted.
   if (loadProblem() > 0) { console.warn(`tidy covers skipped: ${loadProblem()} saved item(s) couldn't be read, so a cover in use can't be told apart`); return; }
-  const used = new Set(getData().tracks.map(t => t.art).filter(Boolean));
+  const used = new Set([...getData().tracks, ...(getData().missing ?? [])].map(t => t.art).filter(Boolean));
   try {
     const dir = covers();
     if (!dir.exists) return;
@@ -451,21 +479,36 @@ const isFileOf = (f: File, t: Track) => f.exists && (f.size ?? -1) === t.size &&
  * Throws in plain words if anything changed (nothing deleted) or a file couldn't be deleted.
  */
 export async function deleteBookFiles(b: Book): Promise<ScanOutcome> {
+  const version = folderVersion;
+  const check = () => {
+    if (!foreground || version !== folderVersion) throw new Error(CANT_CHECK);
+    if (libraryUnreadable()) throw new Error(CANT_CHECK);
+    if (savingBlocked()) throw new Error("Spokeshelf couldn't save your library. Tap Try again before deleting.");
+  };
+  check();
   const checked = await scan();
   if (checked !== 'ok') throw new Error(CANT_CHECK);
+  check();
   const now = new Map(getData().tracks.map(t => [t.id, t]));
   const same = b.parts.every(t => { const n = now.get(t.id); return !!n && n.file === t.file && n.size === t.size && (n.mtime ?? null) === (t.mtime ?? null); });
   if (!same) throw new Error(BOOK_CHANGED);
   let failed = 0, changed = 0;
+  const deleted: string[] = [];
   for (const t of b.parts) {
+    const f = new File(shelf(), ...t.file.split('/'));
+    const sameFile = await stillTheSame(f, t);
+    check();
+    if (sameFile === null) throw new Error(CANT_CHECK);
+    if (!sameFile || !isFileOf(f, t) || !getData().tracks.some(row => row.id === t.id && row.file === t.file && row.print === t.print)) {
+      changed++;
+      continue;
+    }
     try {
-      const f = new File(shelf(), ...t.file.split('/'));
-      if (!f.exists) continue;
-      // Size, last change, tags and the recording's own bytes, all checked again right before it goes.
-      if (!(await stillTheSame(f, t))) { changed++; continue; }
       f.delete();
+      deleted.push(t.id);
     } catch (e) { console.warn('delete', e); failed++; }
   }
+  forgetDeletedParts(deleted);
   // The book's folder (and an emptied CD folder inside it) goes too, but only when empty: never a user's other files.
   const depth = b.key.split('/').length;
   for (const t of b.parts) {
@@ -483,15 +526,21 @@ export async function deleteBookFiles(b: Book): Promise<ScanOutcome> {
 /** Re-scans when anything in the books folder changes (Finder copying in a book, the Files app renaming). */
 export function watchFolder(): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
+  const app = AppState.addEventListener('change', state => {
+    folderVersion++;
+    foreground = state === 'active';
+    if (foreground) void scan().catch(() => undefined);
+  });
   try {
     const sub = shelf().watch(() => {
+      folderVersion++;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => { void scan(); }, 1500); // a copy of 300 files is many events; wait for it to settle
     });
-    return () => { if (timer) clearTimeout(timer); sub.remove(); };
+    return () => { if (timer) clearTimeout(timer); sub.remove(); app.remove(); };
   } catch (e) {
     console.warn('watch', e);
-    return () => {};
+    return () => app.remove();
   }
 }
 

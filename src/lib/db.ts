@@ -48,6 +48,7 @@ export const loadAll = (): Data => read();
 export const batch = (f: () => void) => f();
 export const putTracks = (ts: readonly Track[]) => ts.length && edit(d => { d.tracks = upsert(d.tracks, ts); });
 export const delTracks = (ids: readonly string[]) => ids.length && edit(d => { d.tracks = d.tracks.filter(t => !ids.includes(t.id)); });
+export const hideTracks = (ts: readonly Track[]) => delTracks(ts.map(t => t.id)); // the browser preview has no folder scan
 export const putProgress = (p: Progress) => edit(d => { d.progress = upsert(d.progress, [p]); });
 export const delProgress = (ids: readonly string[]) => ids.length && edit(d => { d.progress = d.progress.filter(p => !ids.includes(p.id)); });
 export const putBookmark = (m: Bookmark) => edit(d => { d.bookmarks = upsert(d.bookmarks, [m]); });

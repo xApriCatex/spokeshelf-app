@@ -3,7 +3,7 @@
 import * as SQLite from 'expo-sqlite';
 
 import type { Bookmark, Progress, Track } from './library';
-import { checkData, type Data } from './model';
+import { checkData, isTrack, type Data } from './model';
 import { dirUri, support } from './paths.native';
 
 // Opened on the first read, not when this file loads: an open or upgrade that fails reaches the store's guarded read,
@@ -33,6 +33,7 @@ const MIGRATIONS = [
    CREATE TABLE bookmark (id TEXT PRIMARY KEY NOT NULL, json TEXT NOT NULL);
    CREATE TABLE setting (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);`,
   `ALTER TABLE track ADD COLUMN print TEXT;`,
+  `CREATE TABLE missing_track (id TEXT PRIMARY KEY NOT NULL, json TEXT NOT NULL);`,
 ];
 
 // [field on Track, column]
@@ -75,7 +76,7 @@ let problem = 0;
 /** How many stored rows couldn't be read when the app started (0 when all is well). */
 export const loadProblem = () => problem;
 
-const jsonRows = (d: SQLite.SQLiteDatabase, table: 'progress' | 'bookmark') =>
+const jsonRows = (d: SQLite.SQLiteDatabase, table: 'progress' | 'bookmark' | 'missing_track') =>
   d.getAllSync<{ json: string }>(`SELECT json FROM ${table}`).map(r => { try { return JSON.parse(r.json); } catch { return null; } });
 
 export function loadAll(): Data {
@@ -89,7 +90,10 @@ export function loadAll(): Data {
     tracks: d.getAllSync<Record<string, unknown>>('SELECT * FROM track').map(trackFrom),
     progress: jsonRows(d, 'progress'), bookmarks: jsonRows(d, 'bookmark'), settings,
   });
-  problem = bad + unparsed;
+  const archived = jsonRows(d, 'missing_track');
+  const missing = archived.filter(isTrack);
+  if (missing.length) data.missing = missing;
+  problem = bad + unparsed + archived.length - missing.length;
   return data;
 }
 
@@ -97,7 +101,21 @@ export function loadAll(): Data {
 export function putTracks(ts: readonly Track[]) {
   if (!ts.length) return;
   const d = open();
-  tx(() => { for (const t of ts) d.runSync(PUT_TRACK, trackRow(t)); });
+  tx(() => {
+    for (const t of ts) {
+      d.runSync(PUT_TRACK, trackRow(t));
+      d.runSync('DELETE FROM missing_track WHERE id = ?', t.id);
+    }
+  });
+}
+
+export function hideTracks(tracks: readonly Track[]) {
+  if (!tracks.length) return;
+  const d = open();
+  tx(() => {
+    for (const t of tracks) d.runSync('INSERT OR REPLACE INTO missing_track (id, json) VALUES (?, ?)', t.id, JSON.stringify(t));
+    delTracks(tracks.map(t => t.id));
+  });
 }
 
 export function delTracks(ids: readonly string[]) {

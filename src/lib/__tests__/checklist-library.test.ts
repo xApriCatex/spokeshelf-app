@@ -1,0 +1,114 @@
+/* eslint-disable import/first, @typescript-eslint/no-require-imports -- reopen against the same fake phone */
+jest.mock('expo-file-system', () => jest.requireActual('../../../test-support/native-fakes').fsModule());
+jest.mock('react-native', () => jest.requireActual('../../../test-support/native-fakes').reactNativeModule());
+jest.mock('expo', () => ({ requireOptionalNativeModule: () => null }));
+jest.mock('../db', () => jest.requireActual('../../../test-support/native-fakes').dbModule());
+jest.mock('../pro', () => jest.requireActual('../../../test-support/native-fakes').proModule());
+const mockTags = jest.fn();
+jest.mock('../tags', () => ({ readTags: (...args: unknown[]) => mockTags(...args) }));
+
+import { appGoes, DOCS, fakeReadTags, flush, hasFile, phone, putFile, resetPhone } from '../../../test-support/native-fakes';
+
+function open() {
+  jest.resetModules();
+  return {
+    S: require('../store') as typeof import('../store'),
+    I: require('../importer.native') as typeof import('../importer.native'),
+  };
+}
+function holdTags() {
+  let release!: () => void;
+  const held = new Promise<void>(r => { release = r; });
+  mockTags.mockImplementationOnce(async (...args: Parameters<typeof fakeReadTags>) => {
+    const tags = await fakeReadTags(...args);
+    await held;
+    return tags;
+  });
+  return release;
+}
+
+beforeEach(() => {
+  resetPhone();
+  mockTags.mockReset().mockImplementation(fakeReadTags);
+  jest.spyOn(console, 'warn').mockImplementation(() => {});
+});
+
+test('a missing recording hides without erasing its place and bookmark, even across a restart', async () => {
+  let { S, I } = open();
+  putFile('Two/01.mp3', { title: 'First', duration: 200 });
+  putFile('Two/02.mp3', { title: 'Second', duration: 200 });
+  await I.scan();
+  const book = S.getBooks()[0];
+  const part = book.parts[0];
+  S.saveProgress(book, part.id, 45);
+  const mark = S.addBookmark(part.id, 39);
+  phone().files.delete(`${DOCS}/Two/01.mp3`);
+  await I.scan();
+  expect(S.getBooks()[0].parts.map(p => p.file)).toEqual(['Two/02.mp3']);
+  expect(phone().db.bookmarks.get(mark.id)).toEqual(mark);
+  ({ S, I } = open());
+  putFile('Two/01.mp3', { title: 'First', duration: 200 });
+  await I.scan();
+  expect(S.getBooks()[0].parts[0].id).toBe(part.id);
+  expect(S.getData().progress).toEqual([expect.objectContaining({ part: part.id, at: 45 })]);
+});
+
+test('a different recording at the same path does not erase the choice for the older recording', async () => {
+  const { S, I } = open();
+  putFile('Book.mp3', { title: 'Original', duration: 200 });
+  await I.scan();
+  const part = S.getBooks()[0].parts[0];
+  const mark = S.addBookmark(part.id, 39);
+  putFile('Book.mp3', { title: 'Replacement', duration: 400 });
+  await I.scan();
+  expect(S.getBooks()[0].parts[0].id).not.toBe(part.id);
+  expect(phone().db.bookmarks.get(mark.id)).toEqual(mark);
+  putFile('Book.mp3', { title: 'Original', duration: 200 });
+  await I.scan();
+  expect(S.getBooks()[0].parts[0].id).toBe(part.id);
+});
+
+test('a background round trip invalidates tag results already out', async () => {
+  const { S, I } = open();
+  I.watchFolder();
+  putFile('Book.mp3', { title: 'Before', duration: 200 });
+  const release = holdTags();
+  const scan = I.scan();
+  await flush();
+  appGoes('background');
+  putFile('Book.mp3', { title: 'After', duration: 400 });
+  appGoes('active');
+  release();
+  await scan;
+  expect(S.getBooks()[0]?.title).not.toBe('Before');
+});
+
+test('a refused quiet save holds a destructive check until the place is saved', async () => {
+  const { S, I } = open();
+  putFile('Book.mp3', { title: 'Book', duration: 200 });
+  await I.scan();
+  const book = S.getBooks()[0];
+  phone().db.fail = true;
+  S.saveProgress(book, book.parts[0].id, 45, { quiet: true });
+  phone().db.fail = false;
+  await expect(I.deleteBookFiles(book)).rejects.toThrow(/save/i);
+  expect(hasFile('Book.mp3')).toBe(true);
+  S.retryUnsaved();
+  expect(S.placeUnsaved()).toBe(false);
+});
+
+test('a destructive check already in flight is invalidated by leaving and returning', async () => {
+  const { S, I } = open();
+  I.watchFolder();
+  putFile('Book.mp3', { title: 'Book', duration: 200 });
+  await I.scan();
+  const release = holdTags();
+  const deleting = I.deleteBookFiles(S.getBooks()[0]);
+  const check = expect(deleting).rejects.toThrow(/check/i);
+  await flush(30);
+  appGoes('background');
+  appGoes('active');
+  release();
+  await check;
+  expect(hasFile('Book.mp3')).toBe(true);
+});

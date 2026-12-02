@@ -1,7 +1,7 @@
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
-import { AppState, View } from 'react-native';
+import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { IconButton } from '@/components/books';
@@ -33,10 +33,9 @@ export default function RootLayout() {
     void startPro();
     void startPlayer();
     sweepShares();
-    void scan().then(tidyCovers).catch(() => undefined);
     const stopWatch = watchFolder();
-    const sub = AppState.addEventListener('change', s => { if (s === 'active') void scan().catch(() => undefined); });
-    return () => { stopWatch(); sub.remove(); };
+    void scan().then(tidyCovers).catch(() => undefined);
+    return stopWatch;
   }, []);
   const base = c.scheme === 'dark' ? DarkTheme : DefaultTheme;
   const theme = { ...base, colors: { ...base.colors, background: c.bg, card: c.bg, text: c.text, border: c.line, primary: c.accent } };

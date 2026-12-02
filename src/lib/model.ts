@@ -35,7 +35,7 @@ export function needsPro<K extends keyof Settings>(key: K, value: Settings[K]): 
   return null;
 }
 
-export type Data = { tracks: Track[]; progress: Progress[]; bookmarks: Bookmark[]; settings: Settings };
+export type Data = { tracks: Track[]; missing?: Track[]; progress: Progress[]; bookmarks: Bookmark[]; settings: Settings };
 
 export const blank = (): Data => ({ tracks: [], progress: [], bookmarks: [], settings: { ...DEFAULT_SETTINGS, bookSpeed: {} } });
 
