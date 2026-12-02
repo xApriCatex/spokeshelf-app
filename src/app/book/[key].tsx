@@ -6,6 +6,7 @@ import { attempt } from '@/components/attempt';
 import { Art, bookMenu, BookmarkRow, bookStatus, Icon } from '@/components/books';
 import { Body, Button, H2, HEADING_MAX, Muted } from '@/components/ui';
 import { useHeaderAction } from '@/lib/header';
+import { useScanProgress } from '@/lib/importer';
 import { bookmarksFor, bookTime, chapterAt, fmtTime, fractionOf, progressFor } from '@/lib/library';
 import * as P from '@/lib/player';
 import { useBooks, useData } from '@/lib/store';
@@ -18,6 +19,7 @@ export default function BookScreen() {
   const b = useBooks().find(x => x.key === key);
   const { progress, bookmarks } = useData();
   const now = P.useNow();
+  const scan = useScanProgress();
   useHeaderAction('book', () => { if (b) bookMenu(b); }, b ? `More for ${b.title}` : null);
 
   if (!b) {
@@ -25,8 +27,10 @@ export default function BookScreen() {
       <View style={st.screen}>
         <Stack.Screen options={{ title: '' }} />
         <View style={st.body}>
-          <Body>This book is no longer in your library. Its files may have been moved or deleted in the Files app.</Body>
-          <Button label="Go to Library" onPress={() => router.replace('/')} />
+          {scan.busy || !scan.checked ? <Body>Looking for books…</Body> : <>
+            <Body>This book is no longer in your library. Its files may have been moved or deleted in the Files app.</Body>
+            <Button label="Go to Library" onPress={() => router.replace('/')} />
+          </>}
         </View>
       </View>
     );

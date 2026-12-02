@@ -39,11 +39,14 @@ export default function NowPlaying() {
     const { width: w, height: h } = e.nativeEvent.layout;
     if (w > 0 && h > 0) setBox(x => (x && x.width === w && x.height === h ? x : { width: w, height: h }));
   };
+  // The iPhone sheet covers the root warning, including when there is no book to play.
+  const notices = Platform.OS === 'web' ? null : <View style={{ paddingHorizontal: S.m }}><Notices silent /></View>;
 
   if (!b) {
     return (
       <SafeAreaView style={st.screen} onLayout={onLayout}>
         <View style={st.top}><IconButton name="chevron.down" label="Close" onPress={() => router.back()} /></View>
+        {notices}
         <Muted style={{ padding: S.m, textAlign: 'center' }}>Nothing is playing. Tap a book in your library to start.</Muted>
       </SafeAreaView>
     );
@@ -94,8 +97,7 @@ export default function NowPlaying() {
         <View style={{ flex: 1 }} />
         <IconButton name="ellipsis" label={`More for ${b.title}`} onPress={() => bookMenu(b)} />
       </View>
-      {/* On the iPhone this sheet covers the root layout's message bar, so it shows its own (silent: the root one speaks). */}
-      {Platform.OS === 'web' ? null : <View style={{ paddingHorizontal: S.m }}><Notices silent /></View>}
+      {notices}
       <ScrollView contentContainerStyle={st.body} bounces={false}>
         <View style={st.art}><View style={[st.shadow, { width: size, height: size }]}><Art art={b.art} size={size} radius={12} /></View></View>
         <View style={st.words}>

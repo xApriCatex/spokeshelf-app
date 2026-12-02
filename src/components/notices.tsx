@@ -3,10 +3,12 @@ import { useEffect } from 'react';
 import { AccessibilityInfo, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useClock } from '@/components/ui';
-import { dismissProblem, retryRead, useNotices } from '@/lib/store';
+import { scan } from '@/lib/importer';
+import { dismissProblem, retrySaving, useNotices } from '@/lib/store';
 import { F, themed } from '@/theme';
 
-const READ_FAILED_BAR = "Spokeshelf couldn't open your library. Nothing is being saved, so nothing is overwritten. Your book files are safe. Close Spokeshelf fully and open it again.";
+const READ_FAILED_BAR = "Spokeshelf couldn't open your library. Your book files are safe. Tap Try again to open the library and resume saving.";
+const SAVE_FAILED_BAR = "Couldn't save your library. Free up some space if needed, then tap Try again.";
 const problemText = (k: number) =>
   `${k === 1 ? 'One saved item' : `${k} saved items`} couldn't be read and ${k === 1 ? 'is' : 'are'} left out. Your book files are untouched.`;
 
@@ -21,16 +23,17 @@ export function Notices({ silent }: { silent?: boolean } = {}) {
   const flash = n.flash && fresh(n.flash.at, now, 5000) ? n.flash : null;
   const st = useSt();
   // VoiceOver ignores accessibilityLiveRegion (Android only), so each new message is spoken once on iOS.
-  const spoken = n.readFailed ? 'readFailed' : n.problem ? `problem:${n.problem}` : flash ? `flash:${flash.at}` : '';
-  const words = n.readFailed ? READ_FAILED_BAR : n.problem ? problemText(n.problem) : flash ? flash.text : '';
+  const failed = n.saveFailed || n.placeFailed;
+  const spoken = failed ? 'saveFailed' : n.readFailed ? 'readFailed' : n.problem ? `problem:${n.problem}` : flash ? `flash:${flash.at}` : '';
+  const words = failed ? SAVE_FAILED_BAR : n.readFailed ? READ_FAILED_BAR : n.problem ? problemText(n.problem) : flash ? flash.text : '';
   useEffect(() => {
     if (spoken && !silent && Platform.OS !== 'android') AccessibilityInfo.announceForAccessibility(words);
   }, [spoken]); // eslint-disable-line react-hooks/exhaustive-deps -- once per message, not on every tick
-  if (n.readFailed) {
+  if (failed || n.readFailed) {
     return (
       <View style={st.bar} accessibilityLiveRegion="polite">
-        <Text style={st.text}>{READ_FAILED_BAR}</Text>
-        <Pressable onPress={() => retryRead()} accessibilityRole="button" accessibilityLabel="Try again" hitSlop={12}>
+        <Text style={st.text}>{words}</Text>
+        <Pressable onPress={() => { if (retrySaving()) void scan(); }} accessibilityRole="button" accessibilityLabel="Try again" hitSlop={12}>
           <Text style={[st.text, st.action]}>Try again</Text>
         </Pressable>
       </View>
