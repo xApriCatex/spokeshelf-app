@@ -132,7 +132,7 @@ make_book() {
   mkdir -p "$DIR"
   python3 - "$DIR/$BOOK.wav" <<'PY'
 import math, struct, sys, wave
-rate, secs = 8000, 540
+rate, secs = 8000, 900  # 15 min: on a slow Mac the timer was set 296 s in, and a 9-minute book ended before it
 with wave.open(sys.argv[1], "wb") as w:
     w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
     one = b"".join(struct.pack("<h", int(1500 * math.sin(2 * math.pi * 220 * i / rate))) for i in range(rate))
