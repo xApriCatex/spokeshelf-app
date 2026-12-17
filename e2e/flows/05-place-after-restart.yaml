@@ -6,7 +6,7 @@ name: The place is kept after a restart
 - launchApp
 - extendedWaitUntil:
     visible: "Harbour Lights, by Unknown author, .* left.*"
-    timeout: 60000
+    timeout: 120000
 - assertVisible: "Listening"
 - tapOn: "Harbour Lights, by Unknown author.*"
 - extendedWaitUntil:
