@@ -175,11 +175,11 @@ for F in $FLOWS; do
   for TRY in 1 2; do
     maestro --device "$UDID" test "$FLOW" \
       --test-output-dir="$OUT/$F" --debug-output="$OUT/$F/debug" --flatten-debug-output \
-      --format=JUNIT --output="$OUT/$F.xml"
-    CODE=$?
+      --format=JUNIT --output="$OUT/$F.xml" 2>&1 | tee "$OUT/$F.console"
+    CODE=${PIPESTATUS[0]}  # the console is kept: a driver that never starts leaves its words only there
     # Maestro's own helper on the phone dying (the phone still up, "Device became unreachable") is the robot's fault,
     # not the app's: that one flow runs once more and its second result counts (run 46105339373: flow 07 never started).
-    if [ $CODE -ne 0 ] && [ $TRY = 1 ] && { grep -rqs -e "DeviceUnreachableException" -e "Device became unreachable" -e "IOSDriverTimeoutException" "$OUT/$F" || python3 "$HERE/blank_view.py" "$OUT/$F"; } \
+    if [ $CODE -ne 0 ] && [ $TRY = 1 ] && { grep -rqs -e "DeviceUnreachableException" -e "Device became unreachable" -e "IOSDriverTimeoutException" -e "iOS driver not ready in time" "$OUT/$F" "$OUT/$F.console" || python3 "$HERE/blank_view.py" "$OUT/$F"; } \
        && xcrun simctl list devices | grep "$UDID" | grep -q "(Booted)"; then
       echo "ROBOT DRIVER DIED during $F (the phone is still up): running $F once more; first try kept in $F-driver-died"
       mv "$OUT/$F" "$OUT/$F-driver-died"; mv "$OUT/$F.xml" "$OUT/$F-driver-died.xml" 2>/dev/null
@@ -194,7 +194,7 @@ for F in $FLOWS; do
     # the Mac's fault, not the app's (APP-CHECKLIST 43fl): exit 75 so the workflow may start once more from a
     # wiped phone. Every other failure stays a failure.
     if ! xcrun simctl list devices | grep "$UDID" | grep -q "(Booted)" ||
-       { grep -rqs -e "DeviceUnreachableException" -e "Device became unreachable" -e "IOSDriverTimeoutException" "$OUT/$F" || python3 "$HERE/blank_view.py" "$OUT/$F"; }; then
+       { grep -rqs -e "DeviceUnreachableException" -e "Device became unreachable" -e "IOSDriverTimeoutException" -e "iOS driver not ready in time" "$OUT/$F" "$OUT/$F.console" || python3 "$HERE/blank_view.py" "$OUT/$F"; }; then
       echo "SIMULATOR DIED during $F: the phone or the robot's driver on it stopped answering, so this run proves nothing either way."
       exit 75
     fi
