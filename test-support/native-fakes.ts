@@ -32,6 +32,7 @@ export type Phone = {
   failWrites: string | null;
   /** File reads whose path contains this text fail (a protected or damaged file). */
   failReads: string | null;
+  failOpens: string | null;
   /** File writes whose path contains this text wait until released (a slow disk); release with releaseWrites(). */
   holdWrites: string | null;
   heldWrites: (() => void)[];
@@ -47,7 +48,7 @@ function fresh(): Phone {
     db: { tracks: new Map(), progress: new Map(), bookmarks: new Map(), settings: {}, fail: false, failRead: false, problem: 0 },
     keychain: new Map(), keychainReadFail: false, keychainWriteFail: false, keychainStallMs: 0, keychainWriteTries: 0,
     iap: { online: true, owned: false, price: '£2.99', fetches: 0, stallMs: 0, revoked: false, onPurchase: null },
-    players: [], pro: false, picked: null, appState: [], failWrites: null, failReads: null, holdWrites: null, heldWrites: [],
+    players: [], pro: false, picked: null, appState: [], failWrites: null, failReads: null, failOpens: null, holdWrites: null, heldWrites: [],
   };
 }
 export const phone = (): Phone => (G.__spokeshelfPhone ??= fresh());
@@ -124,6 +125,7 @@ export class FakeFile {
     phone().files.set(this.target(dest), { bytes: n.bytes.slice(), mtime: ++phone().clock });
   }
   open() {
+    if (phone().failOpens !== null && this.uri.includes(phone().failOpens!)) throw new Error('file is not downloaded');
     const bytes = this.node?.bytes ?? new Uint8Array();
     return { offset: 0, size: bytes.length, __bytes: bytes, close() {}, async readBytes(n: number) { return bytes.slice(this.offset, this.offset + n); } };
   }

@@ -69,6 +69,11 @@ async function saveCover(cover: { data: Uint8Array; ext: 'jpg' | 'png' } | null)
   }
 }
 
+/** True when the file can be opened now. Unopenable is not the same as tags that can't be read. */
+function opens(file: File): boolean {
+  try { file.open().close(); return true; } catch { return false; }
+}
+
 async function readRow(file: File, path: string, base: Partial<Track>): Promise<Track> {
   const name = path.slice(path.lastIndexOf('/') + 1);
   const playable = kindOf(name) === 'playable';
@@ -224,6 +229,9 @@ async function scanOnce(fresh: boolean): Promise<ScanOutcome> {
     let row: Track | null = null;
     try { row = file ? await readRow(file, m.found.file, keep(was)) : null; } catch (e) { console.warn('move check', e); }
     if (!current()) return 'failed';
+    // A moved file that cannot be opened just now (still copying, iCloud not downloaded) is decided at the next scan,
+    // never given a new id: that would leave its place and bookmarks behind for good (Codex 1.0.1).
+    if (file && !opens(file)) continue;
     if (!row || row.tagsOk === false) { r.gone.push(m.known); r.added.push(m.found); }
     else if (sameRecording(row, was)) put.push(row);
     else { r.gone.push(m.known); r.added.push(m.found); }

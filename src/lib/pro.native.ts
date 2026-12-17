@@ -200,6 +200,7 @@ async function recall(): Promise<string | null | undefined> {
   const fromFile = readCopy(cacheFile());
   const backup = readCopy(cacheFile(true));
   const raw = await readSecret(CACHE_KEY);
+  keyUnread = raw === undefined;
   const fromKey = decode(raw);
   const candidates = [fromFile, backup, fromKey].filter((d): d is Decision => !!d);
   const best = candidates.sort((a, b) => b.rev - a.rev || a.v.localeCompare(b.v))[0];
@@ -264,19 +265,30 @@ async function grantAndFinish(purchases: IAP.Purchase[]) {
   await save;
   if (!decision || latest !== decision || !hasSaved(decision)) return;
   const kit = iap;
-  if (kit) for (const purchase of purchases) {
-    try { await kit.finishTransaction({ purchase, isConsumable: false }); } catch { /* the store hands it over again */ }
-  }
+  // Finished in the background: a stalled finishTransaction never holds up Restore once Pro is saved (Codex 1.0.1).
+  if (kit) void (async () => {
+    for (const purchase of purchases) {
+      try { await kit.finishTransaction({ purchase, isConsumable: false }); } catch { /* the store hands it over again */ }
+    }
+  })();
 }
 
 function rememberNotOwned() {
   // 43gm (as in 1.0): a keychain that could not be read is not overwritten with "not owned": it may hold the purchase, and
   // a newer "0" would outrank it at every later offline launch. Free is shown; it is recorded once the keychain reads.
+  // The same while the keychain read failed even though another copy answered: it may hold a newer purchase. The answer
+  // is noted, so a purchase that turns up when it reads unlocks again until Apple is asked (Codex 1.0.1).
+  const unread = keyUnread || keychainFailed;
+  unrecordedNo = unread ? answered : 0;
   const possiblyOwned = latest?.v === '1';
-  if (state.status === 'owned') return revoke();
+  if (state.status === 'owned') { if (unread) return void set({ status: 'free' }); return revoke(); }
   if (state.status !== 'free') set({ status: 'free', error: null });
-  if (possiblyOwned) return remember('0');
+  if (possiblyOwned && !unread) return remember('0');
 }
+// The keychain could not be read at the last try (it timed out or refused), even if another copy answered.
+let keyUnread = false;
+// The "not owned" answer that was shown but not recorded because a copy could not be read (0: none).
+let unrecordedNo = 0;
 // Rule 40b: the keychain could not be read at launch, so "nothing remembered" is not known to be true.
 let keychainFailed = false;
 // Rule 42a: the store module loaded but its native half refused the first call (the listeners). That is a build without
@@ -294,12 +306,15 @@ async function check(ask: number) {
   const before = answered;
   if (unsaved()) void persist();
   // Rule 40b: a keychain that couldn't be read at launch is asked again on every check, not only at startup.
-  if (keychainFailed) {
+  if (keychainFailed || keyUnread) {
     const cached = await recall();
     if (cached !== undefined && before === answered) {
       keychainFailed = false;
       if (state.error === CHECK_FAILED) set({ error: null }); // rule 43ch: its cause is gone
-      if (cached === '1' && !answered && iap && !nativeBroken && state.status !== 'owned') set({ status: 'owned' });
+      // 43gm: a purchase that turns up once the keychain reads unlocks again, even after a "not owned" that could not be
+      // recorded; this check asks Apple next, and a store that cannot be asked keeps the payer unlocked.
+      const late = !!answered && answered === unrecordedNo && !keyUnread;
+      if (cached === '1' && (!answered || late) && iap && !nativeBroken && state.status !== 'owned') set({ status: 'owned' });
     }
   }
   if (!(await connect())) {
@@ -502,6 +517,8 @@ function giveUpStuckRestore() {
   if (!restoring || AppState.currentState !== 'active' || Date.now() - restoreClock < RESTORE_MS) return;
   restoreRun++;
   restoring = null;
+  for (const q of restoreAsks) asking.delete(q);
+  restoreAsks.clear();
   dropRestore?.();
   dropRestore = null;
   set({ busy: false });
@@ -534,8 +551,12 @@ function found(wasPro: boolean): RestoreResult {
 
 async function doRestore(dropped: () => boolean, wasPro: boolean): Promise<RestoreResult> {
   set({ busy: true, error: null });
+  // Registered before the sync, so an older check's "not owned" cannot land while Apple is still syncing (41b, 43gm).
+  const first = ++issued;
+  asking.add(first);
+  restoreAsks.add(first);
   try {
-    let ask = ++issued;
+    let ask = first;
     if (!(await connect()) || !iap) {
       if (!iap || nativeBroken) set({ error: STORE_MISSING });
       return 'failed';
@@ -578,9 +599,13 @@ async function doRestore(dropped: () => boolean, wasPro: boolean): Promise<Resto
     }
     return found(wasPro);
   } finally {
+    asking.delete(first);
+    restoreAsks.delete(first);
     if (!dropped()) set({ busy: false });
   }
 }
+// Restore questions still out; a Restore given up on drops its question, so it never blocks later answers.
+const restoreAsks = new Set<number>();
 
 export function clearError() {
   set({ error: null });

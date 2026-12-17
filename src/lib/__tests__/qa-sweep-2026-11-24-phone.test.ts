@@ -463,3 +463,41 @@ describe('the player after the re-read', () => {
     expect([again.getData().settings.skipBack, again.getData().settings.theme]).toEqual([45, 'moss']);
   });
 });
+
+describe('Codex read of the 1.0.1 update (2026-12-17)', () => {
+  test('a moved book whose file cannot be opened yet keeps its place and bookmark once it opens', async () => {
+    const { S, I } = open();
+    putFile('Book/01.mp3', { title: 'One', album: 'Book', duration: 600 });
+    await I.scan();
+    const b = S.getBooks()[0];
+    const id = b.parts[0].id;
+    S.saveProgress(b, id, 30);
+    S.addBookmark(id, 30, 'the bridge');
+    renameFile('Book/01.mp3', 'Other/01.mp3');
+    phone().failOpens = 'Other/01.mp3'; // iCloud has not downloaded it yet
+    await I.scan();
+    phone().failOpens = null;
+    await I.scan();
+    const [t] = S.getData().tracks;
+    expect(t.file).toBe('Other/01.mp3');
+    expect(t.id).toBe(id);
+    expect(S.getData().bookmarks.map(m => [m.part === t.id, m.note])).toEqual([[true, 'the bridge']]);
+    expect(S.getData().progress.map(p => [p.part === t.id, p.at])).toEqual([[true, 30]]);
+  });
+
+  test('a place that failed to save, retried after its book folder was renamed, no longer blocks anything', async () => {
+    const { S, I } = open();
+    putFile('Book/01.mp3', {}, 200);
+    await I.scan();
+    const b = S.getBooks()[0];
+    phone().db.fail = true;
+    expect(() => S.saveProgress(b, b.parts[0].id, 30)).toThrow();
+    phone().db.fail = false;
+    renameFile('Book/01.mp3', 'Novel/01.mp3');
+    await I.scan();
+    expect(S.getBooks()[0].key).not.toBe(b.key);
+    S.retryUnsaved();
+    expect(S.placeUnsaved()).toBe(false);
+    expect(stored().map(p => p.at)).toEqual([30]);
+  });
+});

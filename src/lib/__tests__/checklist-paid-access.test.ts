@@ -437,3 +437,72 @@ test('43gm: a store "not owned" is not written over an unreadable spare copy tha
   expect(pro.isPro()).toBe(false);
   expect(readCopy(`${cache}-backup`)).toBe('1 garbled');
 });
+
+// ---- Codex read of the 1.0.1 update (2026-12-17) ----
+test('Codex 1.0.1: an older check that says "not owned" while Restore is syncing does not take Pro away', async () => {
+  phone().iap.owned = true;
+  const { pro, kit } = open();
+  await pro.startPro();
+  await tick();
+  expect(pro.isPro()).toBe(true);
+  const older = deferred<unknown[]>();
+  const sync = deferred<void>();
+  kit.getAvailablePurchases = jest.fn().mockReturnValueOnce(older.promise).mockResolvedValue([purchased]);
+  kit.restorePurchases = jest.fn(() => sync.promise);
+  void pro.refresh();
+  await tick();
+  const result = pro.restore();
+  await tick();
+  older.resolve([]); // the older check's answer lands while Apple is still syncing the Restore
+  await tick();
+  expect(pro.isPro()).toBe(true);
+  sync.resolve();
+  await expect(result).resolves.toBe('restored');
+  expect(pro.isPro()).toBe(true);
+});
+
+test('Codex 1.0.1: a "not owned" is not written while the keychain is unreadable, even when the recovery copy answered', async () => {
+  putCopy(`${cache}-backup`, '1 5');
+  phone().keychain.set('pro', '1 5');
+  phone().keychainReadFail = true;
+  const { pro } = open();
+  void pro.startPro();
+  await tick(2000);
+  expect(pro.isPro()).toBe(false); // Apple's answer is shown
+  expect(readCopy(`${cache}-backup`)).toBe('1 5'); // but not recorded over the purchase
+  expect(readCopy(cache)).toMatch(/^1 /);
+  phone().keychainReadFail = false;
+  void pro.refresh(); // the keychain reads: the purchase turns up, Apple is asked again and still says "not owned"
+  await tick(2000);
+  expect(pro.isPro()).toBe(false);
+  expect(readCopy(cache)).toMatch(/^0 \d+$/);
+  expect(phone().keychain.get('pro')).toMatch(/^0 \d+$/);
+});
+
+test('Codex 1.0.1: a 1.0 purchase that turns up once the keychain reads unlocks when Apple cannot be asked', async () => {
+  phone().keychain.set('pro', '1 5');
+  phone().keychainReadFail = true;
+  const { pro } = open();
+  void pro.startPro();
+  await tick(2000);
+  expect(pro.isPro()).toBe(false); // one "not owned" while the keychain could not be read: shown, not recorded
+  phone().keychainReadFail = false;
+  phone().iap.online = false;
+  void pro.refresh();
+  await tick(2000);
+  expect(pro.isPro()).toBe(true);
+  expect(phone().keychain.get('pro')).toBe('1 5');
+});
+
+test('Codex 1.0.1: Restore for a buyer does not wait on a stalled finishTransaction', async () => {
+  phone().iap.owned = true;
+  const { pro, kit } = open();
+  await pro.startPro();
+  await tick();
+  kit.finishTransaction = jest.fn(() => new Promise<void>(() => {}));
+  const result = pro.restore();
+  let got: string | null = null;
+  void result.then(r => { got = r; });
+  await tick(100);
+  expect(got).toBe('restored');
+});

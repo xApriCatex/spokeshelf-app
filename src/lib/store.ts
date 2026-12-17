@@ -171,7 +171,11 @@ export function retryUnsaved() {
     const b = getBooks().find(book => book.parts.some(p => p.id === u.part))
       ?? books(data.missing ?? []).find(book => book.parts.some(p => p.id === u.part));
     if (!b) continue; // the recording may return
-    try { saveProgress(b, u.part, u.at, u.finished === undefined ? {} : { finished: u.finished }); } catch (e) { err = e; }
+    try {
+      saveProgress(b, u.part, u.at, u.finished === undefined ? {} : { finished: u.finished });
+      // The book was renamed since (its key changed): the entry under the old key is this place, now saved (Codex 1.0.1).
+      if (b.key !== u.key && unsaved.get(u.key) === u) clearPlace(u.key);
+    } catch (e) { err = e; }
   }
   if (err) throw err;
   if (unsaved.size) throw new Error(SAVE_FAILED);
