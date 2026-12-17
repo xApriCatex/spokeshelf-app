@@ -248,7 +248,10 @@ for F in $FLOWS; do
         sleep 10
       done
       cat "$OUT/sleep-samples.txt" | tr '\n' ' '; echo
-      python3 "$HERE/check_sleep.py" "$OUT/sleep-samples.txt" || FAILED=1
+      # In an update run the old store version plays this part; its timer is not what the run judges (the new build's
+      # own robot run does), so its verdict is shown, not counted (APP-CHECKLIST 43gw).
+      python3 "$HERE/check_sleep.py" "$OUT/sleep-samples.txt" || { if [ -n "$OLD_APP" ] && [ "$UPDATED" = 0 ]; then
+        echo "(old store version: shown only; the new build's own robot run judges the timer)"; else FAILED=1; fi; }
       if ! pgrep -f "\.app/$NAME\$" >/dev/null; then echo "FAILED: the app is no longer running after the sleep wait"; FAILED=1; fi ;;
     04-*)
       STOPPED_AT="$(place)"; echo "Place kept when the timer stopped play: $STOPPED_AT s"

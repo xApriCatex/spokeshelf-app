@@ -39,7 +39,9 @@ def judge(samples):
         return False, f'playback was still going {samples[last][0]:.0f} s after the timer was set: the timer did not stop it'
     # A read can take tens of seconds on a busy Mac, so the stop is only known to lie between the start of the last
     # moving read and the end of the first still one (run 46173138341: a read-start clock made 300 s look like 269 s).
-    lo, hi = samples[last][0], samples[last + 1][2]
+    # The move to the last place happened after the read before it began, not after the moving read began: a stall
+    # between two reads (106 s in run 50067445541) made an on-time stop look 395 s late.
+    lo, hi = samples[last - 1][0], samples[last + 1][2]
     if hi - lo > 90:
         return False, f'the samples around the stop are {hi - lo:.0f} s apart: too far apart to time it'
     if hi < EARLY:
@@ -91,6 +93,8 @@ def selftest():
         ('on time, slow reads (run 46173138341)', SLOW_READS, True),
         ('stops at 4 minutes, slow reads', [(tb, min(at, 425.5), ta) for tb, at, ta in SLOW_READS], False),
         ('stop hidden in a 2-minute gap', [s for s in sample(300) if not 200 < s[0] < 330], False),
+        ('stop inside a 106 s stall (run 50067445541): untimeable, not late',
+         [s for s in sample(300) if not 270 < s[0] < 370], False),
     ]
     bad = 0
     for name, s, want in cases:
