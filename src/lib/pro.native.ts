@@ -249,6 +249,14 @@ async function owns(): Promise<IAP.Purchase[] | null> {
 // A question only supersedes an earlier one once it produces a usable answer. Purchase events are answers.
 let issued = 0;
 let answered = 0;
+// Questions still waiting on the App Store. A "not owned" from an older question never counts while a newer one is still
+// asking (as in 1.0; APP-CHECKLIST 41b, 43gm): if that one then gets no answer, the remembered purchase stands.
+const asking = new Set<number>();
+const newerAsking = (ask: number) => [...asking].some(q => q > ask);
+async function ownsFor(ask: number): Promise<IAP.Purchase[] | null> {
+  asking.add(ask);
+  try { return await owns(); } finally { asking.delete(ask); }
+}
 
 async function grantAndFinish(purchases: IAP.Purchase[]) {
   const save = grant();
@@ -262,7 +270,9 @@ async function grantAndFinish(purchases: IAP.Purchase[]) {
 }
 
 function rememberNotOwned() {
-  const possiblyOwned = keychainFailed || latest?.v === '1';
+  // 43gm (as in 1.0): a keychain that could not be read is not overwritten with "not owned": it may hold the purchase, and
+  // a newer "0" would outrank it at every later offline launch. Free is shown; it is recorded once the keychain reads.
+  const possiblyOwned = latest?.v === '1';
   if (state.status === 'owned') return revoke();
   if (state.status !== 'free') set({ status: 'free', error: null });
   if (possiblyOwned) return remember('0');
@@ -276,6 +286,11 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
 export async function refresh() {
   const ask = ++issued;
+  asking.add(ask);
+  try { await check(ask); } finally { asking.delete(ask); }
+}
+
+async function check(ask: number) {
   const before = answered;
   if (unsaved()) void persist();
   // Rule 40b: a keychain that couldn't be read at launch is asked again on every check, not only at startup.
@@ -311,6 +326,7 @@ export async function refresh() {
   }
   // Rule 41b: an answer to an older question never overrules a newer one, a "yes" no more than a "no".
   if (ask < answered) return;
+  if (!list.length && newerAsking(ask)) return;
   answered = ask;
   if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
   if (state.error === CHECK_FAILED) set({ error: null }); // rule 43ch: Apple answered, so the purchase was checked
@@ -342,9 +358,9 @@ function listen(kit: typeof IAP): boolean {
       purchasePrompt = null;
       if (prompt !== null && prompt < answered && !isPro()) {
         const ask = ++issued;
-        const list = await owns();
+        const list = await ownsFor(ask);
         if (ask < answered) return;
-        if (list !== null) {
+        if (list !== null && !(list.length === 0 && newerAsking(ask))) {
           answered = ask;
           if (list.length) await grantAndFinish(list);
           else { set({ busy: false }); await rememberNotOwned(); }
@@ -531,7 +547,7 @@ async function doRestore(dropped: () => boolean, wasPro: boolean): Promise<Resto
       synced = false;
     }
     if (dropped()) return 'failed'; // given up on while it waited: a newer Restore or check decides
-    let list = await owns();
+    let list = await ownsFor(ask);
     // Dropped while the lookup waited: it must not ask again either, since each new question would overrule a newer
     // check's answer (a paying user's "owned" thrown away).
     if (dropped()) return 'failed';
@@ -542,7 +558,7 @@ async function doRestore(dropped: () => boolean, wasPro: boolean): Promise<Resto
     for (let i = 0; i < 2 && ask < answered; i++) {
       if (dropped()) return 'failed';
       ask = ++issued;
-      list = await owns();
+      list = await ownsFor(ask);
     }
     if (dropped()) return 'failed';
     if (list === null) retrySoon(); // no answer in time: ask again in a minute
@@ -553,7 +569,7 @@ async function doRestore(dropped: () => boolean, wasPro: boolean): Promise<Resto
       await grantAndFinish(list);
       return isPro() ? 'restored' : 'none';
     }
-    if (synced) {
+    if (synced && !newerAsking(ask)) {
       answered = ask;
       // Apple answered "not owned": Pro goes (a refund, saved before the answer so a restart cannot bring it back), and
       // a declined Ask to Buy wait ends. "None found" never keeps Pro switched on.

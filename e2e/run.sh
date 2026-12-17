@@ -55,7 +55,54 @@ for K in KeyboardAutocorrection KeyboardCheckSpelling KeyboardPrediction Keyboar
 done
 xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl bootstatus "$UDID" -b | tail -2
-xcrun simctl install "$UDID" "$APP" || exit 1
+# Upgrade run (APP-CHECKLIST 43ez, 43gp; added by App Pipeline tools/add_upgrade_run.py): with E2E_OLD_APP set, the
+# version live on the store runs the flows before E2E_SWITCH_BEFORE, then the app under test is installed over it with
+# its data kept, as an App Store update does; after the first flow on the new build every row the old version saved
+# must be unchanged (check_kept_rows.py), and the rest of the flows run on the carried-over data.
+OLD_APP="${E2E_OLD_APP:-}"
+SWITCH_BEFORE="${E2E_SWITCH_BEFORE:-05-place-after-restart}"
+KEPT_IGNORE="${E2E_KEPT_IGNORE:-}"
+UPDATED=0; KEPT_CHECKED=0  # never taken from the caller's environment
+plistof() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Info.plist" 2>/dev/null; }
+# Copies every SQLite database of the app (with its journal, then folded in) into $1; fails when there is none.
+app_dbs() {
+  local DATA F X
+  DATA="$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data 2>/dev/null)" || return 1
+  rm -rf "$1"; mkdir -p "$1"
+  while read -r F; do
+    [ -n "$F" ] || continue
+    cp "$F" "$1/" || return 1
+    for X in -wal -shm; do [ -f "$F$X" ] && cp "$F$X" "$1/"; done
+  done < <(find "$DATA" \( -name '*.db' -o -name '*.sqlite' \) -type f 2>/dev/null)
+  for F in "$1"/*.db "$1"/*.sqlite; do [ -f "$F" ] && sqlite3 "$F" "pragma wal_checkpoint(TRUNCATE);" >/dev/null 2>&1; done
+  find "$1" -maxdepth 1 -type f \( -name '*.db' -o -name '*.sqlite' \) | grep -q .
+}
+kept_rows() {
+  xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
+  sleep 2
+  app_dbs "$OUT/db-after-update" || { echo "FAILED: the new build's database could not be copied"; return 1; }
+  python3 "$HERE/check_kept_rows.py" "$OUT/db-before-update" "$OUT/db-after-update" --ignore "$KEPT_IGNORE"
+}
+if [ -n "$OLD_APP" ]; then
+  test -d "$OLD_APP" || { echo "ROBOT RUN FAILED: no old app at $OLD_APP"; exit 1; }
+  OLD_V="$(plistof "$OLD_APP" CFBundleShortVersionString)"; NEW_V="$(plistof "$APP" CFBundleShortVersionString)"
+  for A in "$OLD_APP" "$APP"; do
+    [ "$(plistof "$A" CFBundleIdentifier)" = "$BUNDLE" ] || { echo "ROBOT RUN FAILED: $A is not $BUNDLE"; exit 1; }
+  done
+  [ -n "$OLD_V" ] && [ -n "$NEW_V" ] && [ "$OLD_V" != "$NEW_V" ] ||
+    { echo "ROBOT RUN FAILED: old app version '$OLD_V' and new '$NEW_V' must both be set and differ"; exit 1; }
+  # The workflow names the live build's commit: the old app must have been built from exactly that.
+  if [ -n "${E2E_OLD_COMMIT:-}" ] && [ "$(head -1 "$(dirname "$OLD_APP")/BUILT-FROM.txt" 2>/dev/null)" != "commit $E2E_OLD_COMMIT" ]; then
+    echo "ROBOT RUN FAILED: the old app was not built from the live commit $E2E_OLD_COMMIT"; exit 1
+  fi
+  echo "UPGRADE RUN: old app $OLD_V ($(head -1 "$(dirname "$OLD_APP")/BUILT-FROM.txt" 2>/dev/null)) runs the flows before $SWITCH_BEFORE, then $NEW_V is installed over it"
+  python3 "$HERE/check_kept_rows.py" --selftest || { echo "ROBOT RUN FAILED: check_kept_rows.py misjudged its samples"; exit 1; }
+fi
+xcrun simctl install "$UDID" "${OLD_APP:-$APP}" || exit 1
+if [ -n "$OLD_APP" ]; then
+  [ "$(plistof "$(xcrun simctl get_app_container "$UDID" "$BUNDLE" app)" CFBundleShortVersionString)" = "$OLD_V" ] ||
+    { echo "ROBOT RUN FAILED: the old version is not the one installed"; exit 1; }
+fi
 NAME="$(basename "$APP" .app)"
 
 container() { xcrun simctl get_app_container "$UDID" "$BUNDLE" data 2>/dev/null; }
@@ -106,6 +153,22 @@ for X in "$HERE"/flows/*.yaml; do
   case " $FLOWS " in *" $(basename "$X" .yaml) "*) ;; *) echo "FAILED: flow $(basename "$X") is not in the list in run.sh"; FAILED=1 ;; esac
 done
 for F in $FLOWS; do
+  # Upgrade run: the first flow on the new build has run; everything the old version saved must still be there.
+  if [ "${UPDATED:-0}" = 1 ] && [ "${KEPT_CHECKED:-0}" = 0 ]; then
+    kept_rows || { FAILED=1; break; }
+    KEPT_CHECKED=1
+  fi
+  if [ -n "$OLD_APP" ] && [ "$F" = "$SWITCH_BEFORE" ]; then
+    echo "==== update: $NEW_V installed over $OLD_V, data kept ===="
+    xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
+    sleep 2
+    app_dbs "$OUT/db-before-update" || { echo "FAILED: the old version left no database"; FAILED=1; break; }
+    xcrun simctl install "$UDID" "$APP" || { echo "FAILED: installing the new build over the old one"; FAILED=1; break; }
+    NOW_V="$(plistof "$(xcrun simctl get_app_container "$UDID" "$BUNDLE" app)" CFBundleShortVersionString)"
+    [ "$NOW_V" = "$NEW_V" ] || { echo "FAILED: the installed version is '$NOW_V', not the new $NEW_V"; FAILED=1; break; }
+    echo "Installed now: $NOW_V"
+    UPDATED=1
+  fi
   FLOW="$HERE/flows/$F.yaml"
   echo "==== $F ===="
   if [ ! -f "$FLOW" ]; then echo "FAILED: flow $F.yaml is missing"; FAILED=1; continue; fi
@@ -204,6 +267,11 @@ for F in $FLOWS; do
   esac
 done
 
+# Upgrade run: the switch flow was the last one, or the check never ran.
+if [ -n "$OLD_APP" ] && [ "${FAILED:-0}" = 0 ]; then
+  if [ "${UPDATED:-0}" = 1 ] && [ "${KEPT_CHECKED:-0}" = 0 ]; then kept_rows && KEPT_CHECKED=1 || FAILED=1; fi
+  [ "${KEPT_CHECKED:-0}" = 1 ] || { echo "FAILED: the upgrade step never ran or was never checked"; FAILED=1; }
+fi
 if ! xcrun simctl spawn "$UDID" log show --start "$RUN_STARTED" --style compact \
   --predicate "processImagePath CONTAINS \"$NAME\"" > "$OUT/app.log" 2> "$OUT/app-log-errors.txt"; then
   echo "FAILED: collecting the app's log failed: $(head -c 300 "$OUT/app-log-errors.txt")"; FAILED=1

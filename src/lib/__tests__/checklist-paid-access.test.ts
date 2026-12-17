@@ -129,14 +129,22 @@ test('a hung newer lookup does not discard an older owned answer', async () => {
   expect(pro.isPro()).toBe(true);
 });
 
-test('a negative answer overwrites a possibly owned copy the app could not read', async () => {
+// 43bu as amended by 43gm (2026-12-17; 1.0 behaved this way too): a "0" written while the keychain could not be read
+// would outrank a buyer's "1" there at every later offline launch. Free is shown; the refund is recorded once it reads.
+test('a negative answer is not written over a copy the app could not read, and is once it reads', async () => {
   phone().keychain.set('pro', '1');
   phone().keychainReadFail = true;
   let { pro } = open();
   void pro.startPro();
   await tick(2000);
-  expect(phone().keychain.get('pro')).toMatch(/^0 \d+$/);
+  expect(pro.isPro()).toBe(false);
+  expect(phone().keychain.get('pro')).toBe('1');
   phone().keychainReadFail = false;
+  ({ pro } = open());
+  void pro.startPro();
+  await tick(2000);
+  expect(pro.isPro()).toBe(false);
+  expect(phone().keychain.get('pro')).toMatch(/^0 \d+$/);
   phone().iap.online = false;
   ({ pro } = open());
   void pro.startPro();
@@ -253,6 +261,7 @@ test.each(['temporary write', 'preservation move', 'main replacement', 'recovery
 );
 
 test('repair keeps the bytes of both damaged cache files', async () => {
+  phone().iap.owned = true; // an answer to save over them (a "not owned" is not saved over unread copies, 43gm)
   putCopy(cache, 'torn main');
   putCopy(`${cache}-backup`, 'torn backup');
   const { pro } = open();
@@ -320,6 +329,7 @@ test('a price change during the buy handoff stops the native purchase sheet', as
 });
 
 test('a stalled preservation job shows the save warning after three seconds', async () => {
+  phone().iap.owned = true; // an answer to save (a "not owned" is not saved over the unread copy, 43gm)
   phone().keychainWriteFail = true;
   putCopy(cache, 'broken primary');
   const { pro } = open();
@@ -402,22 +412,28 @@ test('an earlier ownership answer cannot win over a newer successful answer in s
       const j = (random >>> 8) % (i + 1);
       [order[i], order[j]] = [order[j], order[i]];
     }
-    let newest = -1;
+    // An answer counts unless a newer one already counted; a "not owned" also waits out any newer question still
+    // asking (43gm, as in 1.0): only if none is left does it switch Pro off.
+    let counted = -1;
+    let pro_ = pro.isPro();
+    const pending = new Set([0, 1, 2]);
     for (const i of order) {
       replies[i].resolve(i === 1 ? [] : [purchased]);
+      pending.delete(i);
       await tick();
-      newest = Math.max(newest, i);
-      expect(pro.isPro()).toBe(newest !== 1);
+      const owned = i !== 1;
+      if (i > counted && (owned || ![...pending].some(j => j > i))) { counted = i; pro_ = owned; }
+      expect(pro.isPro()).toBe(pro_);
     }
   }
 }, 30_000); // twelve restarts: slow on a busy PC, not stuck
 
 // Claude check of the Codex pass, 2026-12-02: an unreadable spare copy is possibly "bought" (43bu).
-test('a store "not owned" is written over an unreadable spare copy that may say bought', async () => {
+test('43gm: a store "not owned" is not written over an unreadable spare copy that may say bought', async () => {
   putCopy(`${cache}-backup`, '1 garbled');
   const { pro } = open();
   await pro.startPro();
   await tick(2000);
   expect(pro.isPro()).toBe(false);
-  expect(readCopy(`${cache}-backup`)).toMatch(/^0 \d+$/);
+  expect(readCopy(`${cache}-backup`)).toBe('1 garbled');
 });
