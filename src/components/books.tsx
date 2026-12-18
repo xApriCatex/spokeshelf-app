@@ -7,6 +7,7 @@ import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from
 
 import { attempt } from '@/components/attempt';
 import { ask, confirm, menu, type MenuItem, notify } from '@/components/confirm';
+import { blankCover } from '@/lib/blank-cover';
 import { coverUri, deleteBookFiles, importFromFiles } from '@/lib/importer';
 import { type Book, type Bookmark, bookFolderLabel, bookTime, chapterAt, fmtLength, fmtTime, fractionOf, progressFor } from '@/lib/library';
 import * as P from '@/lib/player';
@@ -46,16 +47,11 @@ export function IconButton({ name, label, onPress, size = 24, color, on }: { nam
 }
 
 // ---- cover art ----
-export function Art({ art, size, radius = 6 }: { art: string | null; size: number; radius?: number }) {
-  const st = useSt();
-  const c = useC();
+export function Art({ art, seed, size, radius = 6 }: { art: string | null; seed: string; size: number; radius?: number }) {
   const uri = coverUri(art);
-  if (uri) return <Image source={{ uri }} style={{ width: size, height: size, borderRadius: radius }} contentFit="cover" accessibilityIgnoresInvertColors transition={120} />;
-  return (
-    <View style={[st.noArt, { width: size, height: size, borderRadius: radius }]} accessible={false}>
-      <Icon name="book.closed" size={Math.max(14, size * 0.36)} color={c.faint} />
-    </View>
-  );
+  // A cover that can't be shown (its file went missing) leaves the drawn one in its place.
+  return <Image source={uri ? { uri } : blankCover(seed)} placeholder={uri ? blankCover(seed) : undefined} placeholderContentFit="cover"
+    style={{ width: size, height: size, borderRadius: radius }} contentFit="cover" accessible={false} accessibilityIgnoresInvertColors transition={uri ? 120 : 0} />;
 }
 
 // ---- words about a book ----
@@ -141,7 +137,7 @@ export const BookRow = memo(function BookRow({ b }: { b: Book }) {
         accessibilityHint="Opens the book. Touch and hold for more."
         accessibilityActions={[{ name: 'more', label: 'More' }]} onAccessibilityAction={() => bookMenu(b)}
         style={({ pressed }) => [st.row, st.rowMain, pressed && { backgroundColor: c.cardHigh }]}>
-        <Art art={b.art} size={64} />
+        <Art art={b.art} seed={b.title} size={64} />
         <View style={st.rowText}>
           <Text style={[st.title, playing && { color: c.accent }, !b.playable && { color: c.faint }]} numberOfLines={lines}>{b.title}</Text>
           <Text style={st.sub} numberOfLines={lines}>{b.author}</Text>
@@ -225,7 +221,7 @@ export function MiniPlayer({ inline, floating }: { inline?: boolean; floating?: 
     <View style={[st.mini, floating && st.miniFloating, inline && { paddingVertical: 2 }]}>
       <Pressable onPress={() => router.push('/now')} accessibilityRole="button" accessibilityLabel={`Playing: ${b.title}${chapter && b.chapters.length > 1 ? `, ${chapter.title}` : ''}`}
         accessibilityHint="Opens the player" style={st.miniBook}>
-        {inline ? null : <Art art={b.art} size={38} radius={5} />}
+        {inline ? null : <Art art={b.art} seed={b.title} size={38} radius={5} />}
         <View style={st.rowText}>
           <Text style={st.miniTitle} numberOfLines={inline ? 1 : big ? 3 : 1}>{b.title}</Text>
           {inline || !chapter || b.chapters.length < 2 ? null : <Text style={st.sub} numberOfLines={big ? 3 : 1}>{chapter.title}</Text>}
@@ -243,7 +239,6 @@ export const useSt = themed(c => StyleSheet.create({
   screen: { flex: 1, backgroundColor: c.bg },
   list: { paddingBottom: 160, maxWidth: 640, width: '100%', alignSelf: 'center' },
   iconBtn: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  noArt: { backgroundColor: c.cardHigh, alignItems: 'center', justifyContent: 'center' },
   row: { minHeight: 80, flexDirection: 'row', alignItems: 'center', gap: 14, paddingLeft: S.m, paddingRight: S.s, paddingVertical: 8 },
   rowOuter: { flexDirection: 'row', alignItems: 'center', paddingRight: S.s },
   rowMain: { flex: 1, minWidth: 0, paddingRight: 0 },

@@ -100,7 +100,7 @@ export default function NowPlaying() {
       </View>
       {notices}
       <ScrollView contentContainerStyle={st.body} bounces={false}>
-        <View style={st.art}><View style={[st.shadow, { width: size, height: size }]}><Art art={b.art} size={size} radius={12} /></View></View>
+        <View style={st.art}><View style={[st.shadow, { width: size, height: size }]}><Art art={b.art} seed={b.title} size={size} radius={12} /></View></View>
         <View style={st.words}>
           <Text style={st.title} numberOfLines={big ? undefined : 2} accessibilityRole="header" maxFontSizeMultiplier={HEADING_MAX}>{b.title}</Text>
           <Text style={st.author} numberOfLines={big ? undefined : 1}>{b.author}</Text>

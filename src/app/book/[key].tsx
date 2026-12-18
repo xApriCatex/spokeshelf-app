@@ -52,7 +52,7 @@ export default function BookScreen() {
   return (
     <ScrollView style={st.screen} contentContainerStyle={st.body} contentInsetAdjustmentBehavior="automatic">
       <View style={st.top}>
-        <Art art={b.art} size={180} radius={10} />
+        <Art art={b.art} seed={b.title} size={180} radius={10} />
         <Text style={st.title} accessibilityRole="header" maxFontSizeMultiplier={HEADING_MAX}>{b.title}</Text>
         <Text style={st.author}>{b.author}</Text>
         <Muted>{bookStatus(b)}{p && !p.finished ? ` · ${Math.round(fractionOf(b, p) * 100)}% through` : ''}</Muted>

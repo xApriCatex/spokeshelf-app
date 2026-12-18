@@ -5,7 +5,7 @@ import type { ErrorBoundaryProps } from 'expo-router';
 import { useEffect } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text } from 'react-native';
 
-const BG = '#f3efe6';
+const BG = '#e9ede2';
 const TEXT = '#1d1b19';
 const MUTED = '#5b5650';
 const ACCENT = '#1f5a36';

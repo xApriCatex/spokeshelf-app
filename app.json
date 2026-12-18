@@ -2,7 +2,7 @@
   "expo": {
     "name": "Spokeshelf",
     "slug": "spokeshelf",
-    "version": "1.0.1",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "spokeshelf",
@@ -49,9 +49,9 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#f3efe6",
+          "backgroundColor": "#e9ede2",
           "dark": {
-            "backgroundColor": "#131512"
+            "backgroundColor": "#101712"
           }
         }
       ],

@@ -4,17 +4,17 @@ import { themeInUse } from '@/lib/model';
 import { usePro } from '@/lib/pro';
 import { useData } from '@/lib/store';
 
-// Library cloth: the free "paper" look is page-edge cream with the bottle green of an old clothbound book (the icon's
+// Library cloth: the free "paper" look is the pale green of old endpapers with the bottle green of an old clothbound book (the icon's
 // inks); it follows the phone's light or dark setting. Pro adds three always-dark reading-lamp looks: night, moss, ember.
 export const LIGHT = {
-  bg: '#f3efe6',
-  card: '#fbf8f1',
-  cardHigh: '#e8e2d5',
-  line: '#d9d1c1',
-  text: '#1d1b19',
-  muted: '#5b5650', // 6.4:1 on bg
-  faint: '#69635a', // 5.2:1 on bg, 5.6:1 on card, 4.6:1 on a pressed row: small text stays readable
-  accent: '#1f5a36', // bottle green, 7.1:1 on bg
+  bg: '#e9ede2',
+  card: '#f7f9f3',
+  cardHigh: '#dbe2d3',
+  line: '#c9d2c0',
+  text: '#191d19',
+  muted: '#50574f',
+  faint: '#5a6158', // 4.5:1 or better on every background (contrast.test.ts)
+  accent: '#1f5a36', // bottle green
   accentText: '#fbf6ee',
   link: '#1f5a36',
   danger: '#a3402f',
@@ -24,7 +24,7 @@ export const LIGHT = {
 export type Palette = typeof LIGHT;
 
 export const DARK: Palette = {
-  bg: '#131512', card: '#1c1f1b', cardHigh: '#272b26', line: '#333830', text: '#ebece6', muted: '#a6aaa0', faint: '#8f938a',
+  bg: '#101712', card: '#18211b', cardHigh: '#233027', line: '#2f3d33', text: '#ebece6', muted: '#a6aaa0', faint: '#979e94',
   accent: '#7cc496', accentText: '#0c1a11', link: '#97d4ad', danger: '#e39d8f', scheme: 'dark', // accent 8.9:1, link 10.8:1
 };
 
