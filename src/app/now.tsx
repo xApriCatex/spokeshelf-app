@@ -13,6 +13,7 @@ import { SeekBar } from '@/components/seek-bar';
 import { Button, HEADING_MAX, Muted, useClock } from '@/components/ui';
 import { chapterAt, fmtLength, fmtTime, partAt, sleepMinutesLeft } from '@/lib/library';
 import * as P from '@/lib/player';
+import { skipIcon } from '@/lib/skip-icon';
 import { usePro } from '@/lib/pro';
 import { addBookmark, ownSpeedOn, setFlash, skipLengths, useBooks, useData } from '@/lib/store';
 import { F, S, themed, useC } from '@/theme';
@@ -128,9 +129,9 @@ export default function NowPlaying() {
         <SeekBar time={Math.max(0, now.time - chStart)} duration={Math.max(0, chEnd - chStart)} onSeek={s => P.seek(chStart + s)} />
         <View style={[st.controls, wrap]}>
           <IconButton name="backward.end.fill" label="Previous chapter" size={24} onPress={P.prevChapter} />
-          <IconButton name="gobackward" label={`Back ${back} seconds`} size={32} onPress={() => P.skipBy(-skipLengths().back)} />
+          <IconButton name={skipIcon('back', back)} label={`Back ${back} seconds`} size={32} onPress={() => P.skipBy(-skipLengths().back)} />
           <IconButton name={now.playing ? 'pause.fill' : 'play.fill'} label={now.playing ? 'Pause' : 'Play'} size={46} onPress={P.toggle} />
-          <IconButton name="goforward" label={`Forward ${fwd} seconds`} size={32} onPress={() => P.skipBy(skipLengths().forward)} />
+          <IconButton name={skipIcon('forward', fwd)} label={`Forward ${fwd} seconds`} size={32} onPress={() => P.skipBy(skipLengths().forward)} />
           <IconButton name="forward.end.fill" label="Next chapter" size={24} onPress={P.nextChapter} />
         </View>
       </View>

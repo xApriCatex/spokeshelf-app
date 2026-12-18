@@ -2,6 +2,9 @@
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
 
+import { SKIPS } from '../model';
+import { skipIcon } from '../skip-icon';
+
 const files = (d: string): string[] => readdirSync(d).flatMap(f => {
   const p = join(d, f);
   return statSync(p).isDirectory() ? (f === '__tests__' ? [] : files(p)) : /\.tsx$/.test(f) ? [p] : [];
@@ -12,6 +15,7 @@ export function symbolsIn(line: string): string[] {
   if (/(Trigger|Screen)\b/.test(line) && !/sf=/.test(line)) return []; // route names, not symbols
   const out: string[] = [];
   const quoted = (t: string) => { for (const q of t.matchAll(/['"]([a-z]+(?:\.[a-z0-9]+)*)['"]/g)) out.push(q[1]); };
+  line = line.replace(/skipIcon\('(back|forward)', \w+\)/g, (_, d) => `'go${d}ward'`.replace('forwardward', 'forward')); // skipIcon draws these
   for (const m of line.matchAll(/\b(?:name|icon)=("[^"]*"|\{[^}]*\})/g)) quoted(m[1]);
   for (const m of line.matchAll(/\bsf=\{\{([^}]*)\}/g)) quoted(m[1]);
   if (/\bconst [a-z]+Name\s*=[^=]/.test(line)) quoted(line.slice(line.indexOf('=')));
@@ -26,6 +30,15 @@ test('the scan finds symbols in each way screens name them', () => {
   expect(symbolsIn(`<NativeTabs.Trigger name="index">`)).toEqual([]);
   expect(symbolsIn(`<Stack.Screen name="now" />`)).toEqual([]);
   expect(symbolsIn(`if (e.nativeEvent.actionName === 'increment') up();`)).toEqual([]);
+});
+
+test('a skip button shows its own seconds, and a length Apple has no arrow for falls back to the plain arrow', () => {
+  for (const n of SKIPS) {
+    expect(skipIcon('back', n)).toBe(`gobackward.${n}`);
+    expect(skipIcon('forward', n)).toBe(`goforward.${n}`);
+  }
+  expect(skipIcon('back', 7)).toBe('gobackward');
+  expect(skipIcon('forward', 7)).toBe('goforward');
 });
 
 test('every symbol a screen uses has a glyph', () => {

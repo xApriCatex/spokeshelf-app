@@ -10,6 +10,7 @@ import { ask, confirm, menu, type MenuItem, notify } from '@/components/confirm'
 import { coverUri, deleteBookFiles, importFromFiles } from '@/lib/importer';
 import { type Book, type Bookmark, bookFolderLabel, bookTime, chapterAt, fmtLength, fmtTime, fractionOf, progressFor } from '@/lib/library';
 import * as P from '@/lib/player';
+import { skipIcon } from '@/lib/skip-icon';
 import { usePro } from '@/lib/pro';
 import { deleteBookmark, getData, setBookmarkNote, setFlash, skipLengths, useBooks, useData } from '@/lib/store';
 import { F, NUM, S, themed, useC } from '@/theme';
@@ -28,7 +29,7 @@ export const GLYPH_NAMES = Object.keys(GLYPH);
 export function Icon({ name, size = 22, color }: { name: SFSymbol; size?: number; color?: string }) {
   const c = useC();
   const tint = color ?? c.text;
-  const glyph = <Text style={{ fontSize: size * 0.8, lineHeight: size, color: tint, textAlign: 'center', minWidth: size }}>{GLYPH[name] ?? NO_GLYPH}</Text>;
+  const glyph = <Text style={{ fontSize: size * 0.8, lineHeight: size, color: tint, textAlign: 'center', minWidth: size }}>{GLYPH[name.replace(/^(go(?:back|for)ward)\.\d+$/, '$1')] ?? NO_GLYPH}</Text>;
   if (Platform.OS !== 'ios') return glyph;
   return <SymbolView name={name} size={size} tintColor={tint} fallback={glyph} />;
 }
@@ -230,7 +231,7 @@ export function MiniPlayer({ inline, floating }: { inline?: boolean; floating?: 
           {inline || !chapter || b.chapters.length < 2 ? null : <Text style={st.sub} numberOfLines={big ? 3 : 1}>{chapter.title}</Text>}
         </View>
       </Pressable>
-      {inline ? null : <IconButton name="gobackward" label={`Back ${back} seconds`} onPress={() => P.skipBy(-back)} size={20} />}
+      {inline ? null : <IconButton name={skipIcon('back', back)} label={`Back ${back} seconds`} onPress={() => P.skipBy(-back)} size={20} />}
       <IconButton name={now.playing ? 'pause.fill' : 'play.fill'} label={now.playing ? 'Pause' : 'Play'} onPress={P.toggle} size={inline ? 18 : 22} />
       {floating ? <View style={[st.miniBar, { width: `${progress * 100}%`, backgroundColor: c.accent }]} /> : null}
     </View>
