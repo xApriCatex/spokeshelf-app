@@ -52,8 +52,9 @@ export default function RootLayout() {
         <Stack.Screen name="pro" options={{ ...pushed, title: 'Spokeshelf Pro' }} />
         <Stack.Screen name="now" options={{ presentation: 'modal', contentStyle: { backgroundColor: c.bg } }} />
       </Stack>
-      {/* What just happened, or what's wrong, over every screen (one place, so VoiceOver hears it once). */}
-      <View pointerEvents="box-none" style={{ position: 'absolute', left: 12, right: 12, top: insets.top + 8, maxWidth: 616, alignSelf: 'center' }}><Notices /></View>
+      {/* What just happened, or what's wrong, over every screen (one place, so VoiceOver hears it once). It sits
+          above the tabs and the mini player: at the top it covered the page's title and its back button. */}
+      <View pointerEvents="box-none" style={{ position: 'absolute', left: 12, right: 12, bottom: insets.bottom + 124, maxWidth: 616, alignSelf: 'center' }}><Notices /></View>
     </ThemeProvider>
   );
 }
