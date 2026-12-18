@@ -2,7 +2,7 @@
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { SymbolView, type SFSymbol } from 'expo-symbols';
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { attempt } from '@/components/attempt';
@@ -49,9 +49,11 @@ export function IconButton({ name, label, onPress, size = 24, color, on }: { nam
 // ---- cover art ----
 export function Art({ art, seed, size, radius = 6 }: { art: string | null; seed: string; size: number; radius?: number }) {
   const uri = coverUri(art);
-  // A cover that can't be shown (its file went missing) leaves the drawn one in its place.
-  return <Image source={uri ? { uri } : blankCover(seed)} placeholder={uri ? blankCover(seed) : undefined} placeholderContentFit="cover"
-    style={{ width: size, height: size, borderRadius: radius }} contentFit="cover" accessible={false} accessibilityIgnoresInvertColors transition={uri ? 120 : 0} />;
+  // A cover whose file is missing or damaged: the drawn one instead. Left alone, iOS keeps showing the last good cover.
+  const [bad, setBad] = useState<string | null>(null);
+  const shown = uri && uri !== bad ? uri : null;
+  return <Image source={shown ? { uri: shown } : blankCover(seed)} recyclingKey={shown ?? seed} onError={() => { if (shown) setBad(shown); }}
+    style={{ width: size, height: size, borderRadius: radius }} contentFit="cover" accessible={false} accessibilityIgnoresInvertColors transition={shown ? 120 : 0} />;
 }
 
 // ---- words about a book ----
