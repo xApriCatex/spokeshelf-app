@@ -202,6 +202,7 @@ export const delBookmarks = (ids: readonly string[]) => { if (ids.length) tx(() 
 export function putSetting(key: string, value: unknown) {
   keepFirst('setting', key);
   open().runSync('INSERT OR REPLACE INTO setting (key, value) VALUES (?, ?)', key, JSON.stringify(value));
+  uncopied = uncopied.filter(r => r.table !== 'setting' || r.id !== key);
 }
 
 /** Replaces progress and bookmarks in one step (restoring a library backup). */
@@ -215,4 +216,5 @@ export function replaceAll(next: Pick<Data, 'progress' | 'bookmarks'>) {
     next.progress.forEach(putProgress);
     next.bookmarks.forEach(putBookmark);
   });
+  uncopied = uncopied.filter(r => r.table !== 'progress' && r.table !== 'bookmark');
 }
