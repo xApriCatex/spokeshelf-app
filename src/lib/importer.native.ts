@@ -329,11 +329,18 @@ const AUDIO_TYPES = ['public.audio', 'public.mp3', 'public.mpeg-4-audio', 'com.a
  * scanned. Returns how many were added and, in plain words, any that weren't and why.
  */
 let importing: Promise<unknown> = Promise.resolve();
+let clearedStaging = false;
 export async function importFromFiles(): Promise<Imported> {
   const picked = await pickAudio();
   if (!picked?.length) return { added: 0, skipped: [], scanned: 'ok' };
   // One import at a time: they share the hidden folder and the names they pick, so a second waits for the first.
-  const run = importing.then(() => copyIn(picked));
+  const run = importing.then(async (): Promise<Imported> => {
+    const result = await waitForFile(async (cancelled, finish) => {
+      try { return await copyIn(picked, cancelled, finish); }
+      finally { discardCopies(picked); }
+    });
+    return result ?? { added: 0, skipped: [], scanned: 'ok' };
+  });
   importing = run.catch(() => undefined);
   return run;
 }
@@ -412,12 +419,17 @@ async function sortIntoBooks(files: File[]): Promise<Pile[]> {
   return piles;
 }
 
-async function copyIn(result: File[]): Promise<Imported> {
+async function copyIn(result: File[], cancelled = () => false, finish = () => {}): Promise<Imported> {
+  const stopped: Imported = { added: 0, skipped: [], scanned: 'ok' };
   // Each copy goes into a hidden folder the scan never reads and is moved into place only once complete, so a
   // half-copied file is never listed, and a copy that fails (a full phone) is reported, not counted.
-  const incoming = new Directory(shelf(), '.incoming');
-  try { if (incoming.exists) incoming.delete(); } catch { /* leftovers from a closed app; the copy below still works */ }
-  incoming.create({ intermediates: true, idempotent: true });
+  // A late copy must never write into, or remove, the next import's staging folder.
+  const staging = new Directory(shelf(), '.incoming');
+  if (!clearedStaging) {
+    clearedStaging = true;
+    try { if (staging.exists) staging.delete(); } catch { /* a previous session's unfinished copies */ }
+  }
+  const incoming = new Directory(staging, newId());
   const rootNames = shelf().list().map(i => i.name);
   const skipped: string[] = [];
   // Copy-protected files are refused before copying: no app but Audible or Apple Music can ever play them (6, 9).
@@ -429,6 +441,8 @@ async function copyIn(result: File[]): Promise<Imported> {
   });
   // Each book gets a folder of its own; a file that is a whole book on its own stays loose in the top folder.
   const piles = audio.length ? await sortIntoBooks(audio) : [];
+  if (cancelled()) return stopped;
+  incoming.create({ intermediates: true, idempotent: true });
   const copied: { part: File; name: string; folder: string | null }[] = [];
   let added = 0;
   try {
@@ -443,15 +457,18 @@ async function copyIn(result: File[]): Promise<Imported> {
         const part = new File(holding, name);
         try {
           await f.copy(part);
+          if (cancelled()) return stopped;
           taken.push(name);
           copied.push({ part, name, folder });
         } catch (e) {
+          if (cancelled()) return stopped;
           console.warn('import', e);
           try { if (part.exists) part.delete(); } catch { /* cleared at the next import */ }
           skipped.push(`${f.name}: couldn't be copied (the phone may be full)`);
         }
       }
     }
+    finish(); // all external reads are complete; from here the files are committed to the shelf
     // Moved into place only once every copy is complete, so a book never shows up with half its parts.
     for (const { part, name, folder } of copied) {
       try {

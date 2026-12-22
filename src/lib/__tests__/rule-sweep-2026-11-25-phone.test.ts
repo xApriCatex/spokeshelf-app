@@ -166,3 +166,31 @@ test('43hk: giving up releases Files and discards late book and backup copies', 
   await flush();
   expect(phone().files.has(backup)).toBe(false);
 });
+
+test('43hk: cancelling a stalled copy lets the next book through and removes only the late copy', async () => {
+  const { I } = open();
+  const { File } = require('expo-file-system') as { File: typeof import('../../../test-support/native-fakes').FakeFile };
+  const pending = later<void>();
+  const copy = File.prototype.copy;
+  const spy = jest.spyOn(File.prototype, 'copy').mockImplementationOnce(async function (this: InstanceType<typeof File>, dest) {
+    await pending.promise;
+    await copy.call(this, dest);
+  });
+  const pick = (name: string) => {
+    const uri = ROOT + '/tmp/Inbox/' + name;
+    phone().files.set(uri, { bytes: new TextEncoder().encode('{}'), mtime: 1 });
+    phone().picked = [uri];
+  };
+  pick('late.mp3');
+  const first = I.importFromFiles();
+  await flush(40);
+  expect(spy).toHaveBeenCalled();
+  require('../file-wait').cancelFileWait();
+  expect((await first).added).toBe(0);
+  pick('new.mp3');
+  expect((await I.importFromFiles()).added).toBe(1);
+  pending.resolve();
+  await flush(40);
+  expect([...phone().files.keys()].some(k => k.endsWith('/late.mp3'))).toBe(false);
+  expect([...phone().files.keys()].some(k => k.endsWith('/new.mp3'))).toBe(true);
+});

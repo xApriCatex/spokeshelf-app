@@ -15,7 +15,7 @@ function publish(next: typeof cancel) {
 }
 
 // A cancelled picker may outlive its replacement. Only its own caller can release it.
-export async function waitForFile<T>(work: (cancelled: () => boolean) => Promise<T | null>): Promise<T | null> {
+export async function waitForFile<T>(work: (cancelled: () => boolean, finish: () => void) => Promise<T | null>): Promise<T | null> {
   if (cancel) return null;
   let dropped = false;
   let stop!: () => void;
@@ -23,6 +23,7 @@ export async function waitForFile<T>(work: (cancelled: () => boolean) => Promise
     stop = () => { dropped = true; publish(null); resolve(null); };
   });
   publish(stop);
-  try { return await Promise.race([work(() => dropped), abandoned]); }
-  finally { if (cancel === stop) publish(null); }
+  const finish = () => { if (cancel === stop) publish(null); };
+  try { return await Promise.race([work(() => dropped, finish), abandoned]); }
+  finally { finish(); }
 }

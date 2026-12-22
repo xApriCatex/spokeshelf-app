@@ -245,10 +245,12 @@ const live = (p: IAP.Purchase) => p.productId === SKU && p.purchaseState !== 'pe
 async function takenBack(p: IAP.Purchase, synced: boolean) {
   const kit = iap;
   if (!kit) return false;
-  const all = await limited(async () => kit.getAvailablePurchases({ onlyIncludeActiveItemsIOS: false }), null, STORE_MS);
-  if (!all || all.some(live)) return false;
-  const mine = all.find(t => t.productId === SKU && t.id === p.id);
-  return mine ? revoked(mine) : synced;
+  try {
+    const all = await limited(async () => kit.getAvailablePurchases({ onlyIncludeActiveItemsIOS: false }), null, STORE_MS);
+    if (!all || all.some(live)) return false;
+    const mine = all.find(t => t.productId === SKU && t.id === p.id);
+    return mine ? revoked(mine) : synced;
+  } catch { return false; } // no answer is not a refund
 }
 
 async function owns(synced = false): Promise<IAP.Purchase[] | null> {
@@ -423,7 +425,6 @@ function listen(kit: typeof IAP): boolean {
     kit.purchaseErrorListener(e => {
       if (isPending(e.code)) return waiting();
       if (isPro() || crossed || restoring || !state.busy) return;
-      crossed = true;
       set({ busy: false, error: e.code === kit.ErrorCode.UserCancelled ? null : purchaseWords(e, NO_STORE, BUY_FAILED) });
     });
   } catch {
@@ -507,7 +508,7 @@ export async function buy() {
   const ask = priceAsk;
   const run = ++buyRun;
   // An untagged listener error can belong to any previous request, even after its promise settled.
-  crossed = gaveUp || openBuys > 0 || run > 1;
+  crossed = gaveUp || openBuys > 0;
   set({ busy: true, error: null });
   armBuyTimer();
   if (!(await connect()) || !iap) {
@@ -523,6 +524,7 @@ export async function buy() {
     // Usually also reported by purchaseErrorListener; handled here too so a failure is never silent.
     const err = e as { code?: string; message?: string };
     if (isPending(err?.code)) return waiting();
+    gaveUp = true; // a duplicate listener error may still arrive after this rejection
     if (!isPro() && run === buyRun && state.busy) {
       set({ busy: false, error: err?.code === iap.ErrorCode.UserCancelled ? null : purchaseWords(err, NO_STORE, BUY_FAILED) });
     }
@@ -601,6 +603,8 @@ async function doRestore(dropped: () => boolean, wasPro: boolean): Promise<Resto
       if (!iap || nativeBroken) set({ error: STORE_MISSING });
       return 'failed';
     }
+    // Sync can establish an account change only for purchases already reported when it began.
+    const beforeSync = reported;
     let synced = true;
     try {
       await iap.restorePurchases();
@@ -608,7 +612,7 @@ async function doRestore(dropped: () => boolean, wasPro: boolean): Promise<Resto
       synced = false;
     }
     if (dropped()) return 'failed'; // given up on while it waited: a newer Restore or check decides
-    let list = await ownsFor(ask, synced);
+    let list = await ownsFor(ask, synced && beforeSync === reported);
     // Dropped while the lookup waited: it must not ask again either, since each new question would overrule a newer
     // check's answer (a paying user's "owned" thrown away).
     if (dropped()) return 'failed';
@@ -619,7 +623,7 @@ async function doRestore(dropped: () => boolean, wasPro: boolean): Promise<Resto
     for (let i = 0; i < 2 && ask < answered; i++) {
       if (dropped()) return 'failed';
       ask = ++issued;
-      list = await ownsFor(ask, synced);
+      list = await ownsFor(ask, synced && beforeSync === reported);
     }
     if (dropped()) return 'failed';
     if (list === null) retrySoon(); // no answer in time: ask again in a minute

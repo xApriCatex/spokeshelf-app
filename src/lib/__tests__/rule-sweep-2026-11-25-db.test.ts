@@ -121,3 +121,28 @@ test('43hn and 43hs: repeated damage survives replacement and missing rows count
   expect(raw.prepare("SELECT count(*) AS n FROM unreadable WHERE original IN ('{','[')").get()).toEqual({ n: 2 });
   raw.close();
 });
+
+test('43hn: a full phone that refuses the copy still opens the books, and nothing replaces the damaged row until it is copied', () => {
+  let db = open();
+  db.putTracks([track('a', 'A.mp3')]);
+  const raw = fake().raw('spokeshelf.db');
+  raw.prepare('INSERT OR REPLACE INTO bookmark VALUES (?, ?)').run('m', '{');
+  raw.prepare('INSERT OR REPLACE INTO setting VALUES (?, ?)').run('theme', '{');
+  raw.exec("CREATE TABLE IF NOT EXISTS unreadable (name INTEGER PRIMARY KEY, source TEXT, item TEXT, original TEXT, missing INTEGER DEFAULT 1)");
+  raw.exec("CREATE TRIGGER full BEFORE INSERT ON unreadable BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  db = open();
+  expect(db.loadAll().tracks.map(t => t.id)).toEqual(['a']);
+  expect(db.backupMissing()).toBe(1);
+  expect(() => db.putBookmark(mark('m', 'a', 'new'))).toThrow();
+  expect(() => db.putSetting('theme', 'dark')).toThrow();
+  expect(() => db.replaceAll({ progress: [], bookmarks: [] })).toThrow();
+  expect(raw.prepare("SELECT json FROM bookmark WHERE id = 'm'").get()).toEqual({ json: '{' });
+  raw.exec('DROP TRIGGER full'); // room again
+  db.putBookmark(mark('m', 'a', 'new'));
+  db.putSetting('theme', 'dark');
+  expect(db.backupMissing()).toBe(0);
+  expect(raw.prepare("SELECT count(*) AS n FROM unreadable WHERE original = '{'").get()).toEqual({ n: 2 });
+  warn.mockRestore();
+  raw.close();
+});

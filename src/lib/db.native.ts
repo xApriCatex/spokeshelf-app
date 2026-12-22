@@ -95,14 +95,25 @@ function preserve(d: SQLite.SQLiteDatabase, table: Source, id: string) {
     table, id, table, id);
 }
 
+// A full phone can refuse the copy. The books still open: the damaged row stays where it is, and is copied before anything replaces it.
+let uncopied: { table: Source; id: string }[] = [];
+function keep(d: SQLite.SQLiteDatabase, table: Source, id: string) {
+  try { preserve(d, table, id); } catch (e) { console.warn('keeping a damaged row', e); uncopied.push({ table, id }); }
+}
+function keepFirst(table: Source, id?: string) {
+  for (const r of uncopied) if (r.table === table && (id === undefined || r.id === id)) preserve(open(), table, r.id);
+}
+
 function hasRescue(d: SQLite.SQLiteDatabase) {
   return !!d.getFirstSync("SELECT 1 FROM sqlite_master WHERE type='table' AND name='unreadable'");
 }
 
 export function backupMissing() {
   const d = open();
-  return hasRescue(d) ? d.getFirstSync<{ n: number }>(`SELECT count(*) AS n FROM
-    (SELECT DISTINCT source, item FROM unreadable WHERE missing = 1 AND source IN ('progress','bookmark'))`)!.n : 0;
+  const lost = new Set(uncopied.filter(r => r.table === 'progress' || r.table === 'bookmark').map(r => `${r.table} ${r.id}`));
+  if (hasRescue(d)) for (const r of d.getAllSync<{ source: string; item: string }>(`SELECT DISTINCT source, item FROM unreadable
+    WHERE missing = 1 AND source IN ('progress','bookmark')`)) lost.add(`${r.source} ${r.item}`);
+  return lost.size;
 }
 
 function jsonRows(d: SQLite.SQLiteDatabase, table: Exclude<Source, 'setting'>) {
@@ -111,7 +122,7 @@ function jsonRows(d: SQLite.SQLiteDatabase, table: Exclude<Source, 'setting'>) {
     let row;
     try { row = JSON.parse(r.json); } catch { /* preserved below */ }
     if (valid(row) && row.id === r.id) return row;
-    preserve(d, table, r.id);
+    keep(d, table, r.id);
     return null;
   });
 }
@@ -119,12 +130,13 @@ function jsonRows(d: SQLite.SQLiteDatabase, table: Exclude<Source, 'setting'>) {
 export function loadAll(): Data {
   const d = open();
   unparsed = 0;
+  uncopied = [];
   const settings: Record<string, unknown> = {};
   for (const r of d.getAllSync<{ key: string; value: string }>('SELECT * FROM setting')) {
     try {
       settings[r.key] = JSON.parse(r.value);
-      if (checkData({ settings: { [r.key]: settings[r.key] } }).bad) preserve(d, 'setting', r.key);
-    } catch { unparsed++; preserve(d, 'setting', r.key); }
+      if (checkData({ settings: { [r.key]: settings[r.key] } }).bad) keep(d, 'setting', r.key);
+    } catch { unparsed++; keep(d, 'setting', r.key); }
   }
   const settingsUnparsed = unparsed;
   const rows = d.getAllSync<Record<string, unknown>>('SELECT * FROM track').map(trackFrom);
@@ -172,12 +184,15 @@ export function delTracks(ids: readonly string[]) {
 
 function saveRow(table: 'progress' | 'bookmark', row: Progress | Bookmark) {
   const d = open();
-  const rescue = hasRescue(d);
+  const owed = uncopied.some(r => r.table === table && r.id === row.id);
+  const rescue = owed || hasRescue(d);
   const write = () => {
+    if (owed) keepFirst(table, row.id);
     d.runSync(`INSERT OR REPLACE INTO ${table} (id, json) VALUES (?, ?)`, row.id, JSON.stringify(row));
     if (rescue) d.runSync('UPDATE unreadable SET missing = 0 WHERE source = ? AND item = ? AND missing = 1', table, row.id);
   };
   if (rescue) tx(write); else write();
+  if (owed) uncopied = uncopied.filter(r => r.table !== table || r.id !== row.id);
 }
 export const putProgress = (p: Progress) => saveRow('progress', p);
 export const delProgress = (ids: readonly string[]) => { if (ids.length) tx(() => ids.forEach(id => open().runSync('DELETE FROM progress WHERE id = ?', id))); };
@@ -185,6 +200,7 @@ export const putBookmark = (m: Bookmark) => saveRow('bookmark', m);
 export const delBookmarks = (ids: readonly string[]) => { if (ids.length) tx(() => ids.forEach(id => open().runSync('DELETE FROM bookmark WHERE id = ?', id))); };
 
 export function putSetting(key: string, value: unknown) {
+  keepFirst('setting', key);
   open().runSync('INSERT OR REPLACE INTO setting (key, value) VALUES (?, ?)', key, JSON.stringify(value));
 }
 
@@ -192,6 +208,8 @@ export function putSetting(key: string, value: unknown) {
 export function replaceAll(next: Pick<Data, 'progress' | 'bookmarks'>) {
   const d = open();
   tx(() => {
+    keepFirst('progress');
+    keepFirst('bookmark');
     d.runSync('DELETE FROM progress');
     d.runSync('DELETE FROM bookmark');
     next.progress.forEach(putProgress);

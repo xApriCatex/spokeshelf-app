@@ -283,3 +283,46 @@ test('43hu: history catches a refund before delivery and synced Restore detects 
   await expect(pro.restore()).resolves.toBe('none');
   expect(pro.isPro()).toBe(false);
 });
+
+test('43hu: a stalled history lookup cannot undo a newer purchase and a live refund ends protection', async () => {
+  const { pro, kit } = open();
+  await pro.startPro();
+  const old = held<object[]>();
+  kit.getAvailablePurchases = jest.fn().mockReturnValueOnce(old.promise).mockResolvedValue([]);
+  const notice = phone().iap.onPurchase?.(paid);
+  const newer = { ...paid, id: 'again' };
+  await phone().iap.onPurchase?.(newer);
+  old.release([refund]);
+  await notice;
+  expect(pro.isPro()).toBe(true);
+  await phone().iap.onPurchase?.({ ...newer, revocationDateIOS: 5 });
+  expect(pro.isPro()).toBe(false);
+});
+
+test('43hm: a known stale recovery copy cannot restore access after Apple answered no', async () => {
+  phone().iap.owned = true;
+  const { pro } = open();
+  await pro.startPro();
+  await settle();
+  phone().iap.owned = false;
+  phone().failWrites = 'pro-cache';
+  phone().keychainWriteFail = true;
+  await pro.refresh();
+  await settle();
+  phone().iap.online = false;
+  await pro.refresh();
+  expect(pro.isPro()).toBe(false);
+});
+
+test('43hu: a sync before a purchase notice cannot disprove that purchase', async () => {
+  const { pro, kit } = open();
+  await pro.startPro();
+  const active = held<object[]>();
+  kit.getAvailablePurchases = jest.fn().mockReturnValueOnce(active.promise).mockResolvedValue([]);
+  const restoring = pro.restore();
+  await settle(1);
+  await phone().iap.onPurchase?.(paid);
+  active.release([]);
+  await expect(restoring).resolves.toBe('restored');
+  expect(pro.isPro()).toBe(true);
+});
