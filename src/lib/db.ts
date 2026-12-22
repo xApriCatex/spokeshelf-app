@@ -1,6 +1,7 @@
 // Browser preview storage (design review on the PC). The phone uses db.native.ts (SQLite) instead.
 import type { Bookmark, Progress, Track } from './library';
 import { blank, checkData, type Data } from './model';
+import { AppError } from './error-words';
 
 const KEY = 'spokeshelf.v1';
 export const RESCUE_KEY = 'spokeshelf.v1.unreadable';
@@ -30,7 +31,7 @@ function read(): Data {
 function write(d: Data) {
   const s = storage();
   if (!s) return; // private window: the preview forgets on reload
-  try { s.setItem(KEY, JSON.stringify(d)); } catch { throw new Error(SAVE_FAILED); }
+  try { s.setItem(KEY, JSON.stringify(d)); } catch { throw new AppError(SAVE_FAILED); }
 }
 
 function edit(f: (d: Data) => void) {

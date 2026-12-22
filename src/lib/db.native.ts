@@ -5,6 +5,7 @@ import * as SQLite from 'expo-sqlite';
 import type { Bookmark, Progress, Track } from './library';
 import { checkData, isTrack, type Data } from './model';
 import { dirUri, support } from './paths.native';
+import { AppError } from './error-words';
 
 // Opened on the first read, not when this file loads: an open or upgrade that fails reaches the store's guarded read,
 // which shows "couldn't open your library" and refuses saves, instead of crashing the app at launch.
@@ -79,7 +80,7 @@ export const loadProblem = () => problem;
 export const trackIndexUnreadable = () => indexProblem > 0;
 
 function requireTrackIndex() {
-  if (trackIndexUnreadable()) throw new Error("Couldn't read the saved file index.");
+  if (trackIndexUnreadable()) throw new AppError("Couldn't read the saved file index.");
 }
 
 const jsonRows = (d: SQLite.SQLiteDatabase, table: 'progress' | 'bookmark' | 'missing_track') =>

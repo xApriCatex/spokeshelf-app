@@ -6,6 +6,7 @@ import * as db from './db';
 import { type Book, type Bookmark, books, type Progress, progressFor, type Track } from './library';
 import { blank, type Data, DEFAULT_SETTINGS, needsPro, newId, okSpeed, ownSpeedActive, type Settings, themeInUse } from './model';
 import { isPro, NEEDS_PRO } from './pro';
+import { AppError } from './error-words';
 
 export const SAVE_FAILED = "Couldn't save: there may be no room left on this phone. Nothing was changed. Free up some space and try again.";
 export const READ_FAILED = "Spokeshelf couldn't open your library, so it isn't saving anything in case that overwrites it. Your book files are safe in the Files app. Close Spokeshelf fully and open it again.";
@@ -15,9 +16,9 @@ let readFailed = false;
 let justRecovered = false;
 
 function store<T>(step: () => T, warn = true): T {
-  if (readFailed && !retryRead()) throw new Error(READ_FAILED);
-  if (justRecovered) { justRecovered = false; throw new Error(READ_BACK); }
-  try { return step(); } catch (e) { console.warn('storage', e); if (warn) saveWarning(); throw new Error(SAVE_FAILED); }
+  if (readFailed && !retryRead()) throw new AppError(READ_FAILED);
+  if (justRecovered) { justRecovered = false; throw new AppError(READ_BACK); }
+  try { return step(); } catch (e) { console.warn('storage', e); if (warn) saveWarning(); throw new AppError(SAVE_FAILED); }
 }
 
 function firstRead(): Data {
@@ -165,7 +166,7 @@ function clearPlace(key: string) {
 export const placeUnsaved = () => unsaved.size > 0;
 /** Tries every unsaved place again. Throws in plain words if one still can't be saved. */
 export function retryUnsaved() {
-  if (readFailed) throw new Error(READ_FAILED);
+  if (readFailed) throw new AppError(READ_FAILED);
   let err: unknown = null;
   for (const u of [...unsaved.values()]) {
     const b = getBooks().find(book => book.parts.some(p => p.id === u.part))
@@ -178,7 +179,7 @@ export function retryUnsaved() {
     } catch (e) { err = e; }
   }
   if (err) throw err;
-  if (unsaved.size) throw new Error(SAVE_FAILED);
+  if (unsaved.size) throw new AppError(SAVE_FAILED);
 }
 
 /**
@@ -219,7 +220,7 @@ export function setCurrent(part: string | null) {
 
 // ---- bookmarks (free, without limit) ----
 export function addBookmark(part: string, at: number, note = ''): Bookmark {
-  if (!data.tracks.some(t => t.id === part)) throw new Error('That book is no longer in your library.');
+  if (!data.tracks.some(t => t.id === part)) throw new AppError('That book is no longer in your library.');
   const m: Bookmark = { id: newId(), part, at: Math.max(0, at), note: note.trim(), createdAt: Date.now() };
   store(() => db.putBookmark(m));
   commit({ bookmarks: [...data.bookmarks, m] });
@@ -228,7 +229,7 @@ export function addBookmark(part: string, at: number, note = ''): Bookmark {
 
 export function setBookmarkNote(id: string, note: string) {
   const m = data.bookmarks.find(x => x.id === id);
-  if (!m) throw new Error('That bookmark has been deleted.');
+  if (!m) throw new AppError('That bookmark has been deleted.');
   const next = { ...m, note: note.trim(), editedAt: Math.max(Date.now(), (m.editedAt ?? m.createdAt) + 1) };
   store(() => db.putBookmark(next));
   commit({ bookmarks: data.bookmarks.map(x => (x.id === id ? next : x)) });
@@ -253,7 +254,7 @@ export function setSetting<K extends keyof Settings>(key: K, value: Settings[K])
   // Moss theme a listener saved stays saved for when Pro comes back.
   if (Object.is(inEffect(key), value)) return;
   const paid = needsPro(key, value);
-  if (paid && !isPro()) throw new Error(NEEDS_PRO[paid]);
+  if (paid && !isPro()) throw new AppError(NEEDS_PRO[paid]);
   if (key === 'speed' && !okSpeed(value)) return;
   store(() => db.putSetting(key, value));
   commit({ settings: { ...data.settings, [key]: value } });
@@ -261,7 +262,7 @@ export function setSetting<K extends keyof Settings>(key: K, value: Settings[K])
 
 /** Pro: this book always plays at this speed (null forgets it, and the book follows the normal speed). */
 export function setBookSpeed(b: Book, rate: number | null) {
-  if (!isPro()) throw new Error(NEEDS_PRO.bookSpeed);
+  if (!isPro()) throw new AppError(NEEDS_PRO.bookSpeed);
   const next = { ...data.settings.bookSpeed };
   if (rate === null) delete next[b.parts[0].id];
   else if (okSpeed(rate)) next[b.parts[0].id] = rate;

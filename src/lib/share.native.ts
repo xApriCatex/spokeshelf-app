@@ -2,6 +2,7 @@
 import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
+import { AppError } from './error-words';
 
 const shares = () => new Directory(Paths.cache, 'shares');
 let seq = 0;
@@ -18,7 +19,7 @@ export async function shareText(text: string, name: string, mimeType: string, st
   f.create();
   await f.write(text);
   try {
-    if (stillAllowed && !stillAllowed()) throw new Error(refusal);
+    if (stillAllowed && !stillAllowed()) throw new AppError(refusal);
     await Sharing.shareAsync(f.uri, { mimeType, dialogTitle: 'Save or send', UTI: 'public.json' });
   } finally {
     // The copy has done its job once the share sheet closes; a copy left by a crash goes at the next start.
@@ -49,11 +50,11 @@ export async function pickText(): Promise<string | null> {
   try {
     let r: DocumentPicker.DocumentPickerResult;
     try { r = await DocumentPicker.getDocumentAsync({ type: ['application/json', 'public.json', '*/*'], copyToCacheDirectory: true }); }
-    catch (e) { console.warn('backup picker', e); throw new Error(PICK_FAILED); }
+    catch (e) { console.warn('backup picker', e); throw new AppError(PICK_FAILED); }
     if (r.canceled || !r.assets?.[0]) return null;
     const f = new File(r.assets[0].uri);
     try { return f.textSync(); }
-    catch (e) { console.warn('backup read', e); throw new Error(READ_FAILED); }
+    catch (e) { console.warn('backup read', e); throw new AppError(READ_FAILED); }
     finally { try { if (f.exists) f.delete(); } catch { /* as above */ } }
   } finally { picking = false; }
 }

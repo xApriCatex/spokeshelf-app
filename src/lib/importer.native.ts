@@ -19,7 +19,7 @@ import { bookFolder, coverName, freshen, PRINT_BYTES, printOf, printStart, recon
 import { loadProblem, trackIndexUnreadable } from './db';
 import { applyScan, forgetDeletedParts, getData, libraryUnreadable, savingBlocked, setFlash } from './store';
 import { readTags } from './tags';
-import { errorWords } from './error-words';
+import { AppError, errorWords } from './error-words';
 
 // ---- progress the screens can show ("Adding files: 120 of 400") ----
 /** `checked`: the first look at the folder since launch has finished, so a file missing now is really gone. */
@@ -367,7 +367,7 @@ async function pickOnce(native: NativePicker | null): Promise<File[] | null> {
     const err = e as { code?: string; message?: string };
     if (err?.code === 'ERR_FILE_PICKING_CANCELLED' || /cancel/i.test(err?.message ?? '')) return null; // raw-ok: read, not shown
     console.warn('picker', e);
-    throw new Error(PICKER_FAILED);
+    throw new AppError(PICKER_FAILED);
   }
 }
 
@@ -493,18 +493,18 @@ const isFileOf = (f: File, t: Track) => f.exists && (f.size ?? -1) === t.size &&
 export async function deleteBookFiles(b: Book): Promise<ScanOutcome> {
   const version = folderVersion;
   const check = () => {
-    if (!foreground || version !== folderVersion) throw new Error(CANT_CHECK);
-    if (libraryUnreadable()) throw new Error(CANT_CHECK);
-    if (savingBlocked()) throw new Error("Spokeshelf couldn't save your library. Tap Try again before deleting.");
-    if (placePending()) throw new Error(STILL_MOVING);
+    if (!foreground || version !== folderVersion) throw new AppError(CANT_CHECK);
+    if (libraryUnreadable()) throw new AppError(CANT_CHECK);
+    if (savingBlocked()) throw new AppError("Spokeshelf couldn't save your library. Tap Try again before deleting.");
+    if (placePending()) throw new AppError(STILL_MOVING);
   };
   check();
   const checked = await scan();
-  if (checked !== 'ok') throw new Error(CANT_CHECK);
+  if (checked !== 'ok') throw new AppError(CANT_CHECK);
   check();
   const now = new Map(getData().tracks.map(t => [t.id, t]));
   const same = b.parts.every(t => { const n = now.get(t.id); return !!n && n.file === t.file && n.size === t.size && (n.mtime ?? null) === (t.mtime ?? null); });
-  if (!same) throw new Error(BOOK_CHANGED);
+  if (!same) throw new AppError(BOOK_CHANGED);
   let failed = 0, changed = 0;
   const deleted: string[] = [];
   let interrupted: unknown = null;
@@ -514,7 +514,7 @@ export async function deleteBookFiles(b: Book): Promise<ScanOutcome> {
     try {
       sameFile = await stillTheSame(f, t);
       check();
-      if (sameFile === null) throw new Error(CANT_CHECK);
+      if (sameFile === null) throw new AppError(CANT_CHECK);
     } catch (e) { interrupted = e; break; }
     if (!sameFile || !isFileOf(f, t) || !getData().tracks.some(row => row.id === t.id && row.file === t.file
       && row.print === t.print && row.mtime === t.mtime)) {
@@ -530,7 +530,7 @@ export async function deleteBookFiles(b: Book): Promise<ScanOutcome> {
     if (!deleted.length) throw interrupted;
     // A file already deleted will leave the next visible scan. Keep its saved choices if the check was interrupted.
     void scan();
-    throw new Error(`${deleted.length} of ${b.parts.length} files were deleted. Spokeshelf could not check the remaining files. Try again.`);
+    throw new AppError(`${deleted.length} of ${b.parts.length} files were deleted. Spokeshelf could not check the remaining files. Try again.`);
   }
   forgetDeletedParts(deleted);
   // The book's folder (and an emptied CD folder inside it) goes too, but only when empty: never a user's other files.
@@ -542,8 +542,8 @@ export async function deleteBookFiles(b: Book): Promise<ScanOutcome> {
     }
   }
   const out = await scan();
-  if (changed) throw new Error(`${changed === 1 ? 'One file' : `${changed} files`} of this book changed just now and ${changed === 1 ? 'was' : 'were'} kept. Look at the book again, then delete it if you still want to.`);
-  if (failed) throw new Error(`${failed === 1 ? 'One file' : `${failed} files`} of this book couldn't be deleted. Try again, or delete it in the Files app.`);
+  if (changed) throw new AppError(`${changed === 1 ? 'One file' : `${changed} files`} of this book changed just now and ${changed === 1 ? 'was' : 'were'} kept. Look at the book again, then delete it if you still want to.`);
+  if (failed) throw new AppError(`${failed === 1 ? 'One file' : `${failed} files`} of this book couldn't be deleted. Try again, or delete it in the Files app.`);
   return out;
 }
 

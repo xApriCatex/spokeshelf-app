@@ -19,7 +19,7 @@ import { bookOfPart, bookTime, chapterAt, partAt, progressFor, type Book, type T
 import { covers, shelf } from './paths.native';
 import { maybeAskForRating } from './rate';
 import { onProChange } from './pro';
-import { errorWords } from './error-words';
+import { AppError, errorWords } from './error-words';
 import { getBook, getBooks, getData, libraryUnreadable, onChange, ownSpeedOn, placeUnsaved, READ_FAILED, retryUnsaved, saveProgress, SAVE_FAILED, setBookSpeed,
   setCurrent, setDuration, setFinished as storeSetFinished, setFlash, setSetting, skipLengths, speedFor, startAgain as storeStartAgain } from './store';
 
@@ -154,12 +154,12 @@ function save(quiet = false) {
  * goes out with the place from before a jump. Throws in plain words if it can't be saved.
  */
 export async function flushPlace(): Promise<void> {
-  if (libraryUnreadable()) throw new Error(READ_FAILED);
+  if (libraryUnreadable()) throw new AppError(READ_FAILED);
   // A move in flight, in this file or into another one still loading, is waited for: the place that goes into the
   // backup is the one the player really landed on (a file shorter than its tags said clamps it), never the one asked.
   const pause = () => new Promise(r => setTimeout(r, 50));
   for (let waited = 0; placePending() && waited < 3000; waited += 50) await (seeking ? Promise.race([seekDone, pause()]) : pause());
-  if (placePending()) throw new Error(STILL_MOVING);
+  if (placePending()) throw new AppError(STILL_MOVING);
   if (placeUnsaved()) retryUnsaved(); // throws in plain words if a place still can't be saved
   if (!book || !partId || holdSave) return;
   const p = partOf(book, partId);
@@ -498,7 +498,7 @@ export const SPEED_STALE = 'The speed choices changed (Pro or the book changed).
  */
 export function setSpeed(rate: number, scope?: { key: string; own: boolean }) {
   const b = book;
-  if (scope && (b?.key !== scope.key || (!!b && ownSpeedOn(b)) !== scope.own)) throw new Error(SPEED_STALE);
+  if (scope && (b?.key !== scope.key || (!!b && ownSpeedOn(b)) !== scope.own)) throw new AppError(SPEED_STALE);
   if (b && ownSpeedOn(b)) setBookSpeed(b, rate);
   else setSetting('speed', rate);
   applySpeed();

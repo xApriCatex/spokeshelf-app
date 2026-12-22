@@ -4,6 +4,7 @@
 import { bookKeyOf, type Bookmark, type Progress, sortKey, type Track } from './library';
 import { type Data, isBookmark, isProgress, newId } from './model';
 import { replacedRecording } from './scan';
+import { AppError } from './error-words';
 
 export const BACKUP_KIND = 'spokeshelf-library';
 
@@ -49,11 +50,11 @@ const NOT_A_BACKUP = "This file isn't a Spokeshelf library backup. Choose the fi
 
 function parse(text: string): Backup {
   let raw: unknown;
-  try { raw = JSON.parse(text); } catch { throw new Error(NOT_A_BACKUP); }
+  try { raw = JSON.parse(text); } catch { throw new AppError(NOT_A_BACKUP); }
   const b = raw as Partial<Backup>;
-  if (!b || typeof b !== 'object' || b.kind !== BACKUP_KIND) throw new Error(NOT_A_BACKUP);
-  if (b.version !== 1) throw new Error('This backup was made by a newer Spokeshelf. Update Spokeshelf from the App Store, then restore it again.');
-  if (!Array.isArray(b.parts) || !Array.isArray(b.progress) || !Array.isArray(b.bookmarks)) throw new Error(NOT_A_BACKUP);
+  if (!b || typeof b !== 'object' || b.kind !== BACKUP_KIND) throw new AppError(NOT_A_BACKUP);
+  if (b.version !== 1) throw new AppError('This backup was made by a newer Spokeshelf. Update Spokeshelf from the App Store, then restore it again.');
+  if (!Array.isArray(b.parts) || !Array.isArray(b.progress) || !Array.isArray(b.bookmarks)) throw new AppError(NOT_A_BACKUP);
   // Checked whole before anything merges: a damaged file is refused, never half restored.
   const n = b.parts.length;
   const okRef = (i: unknown) => typeof i === 'number' && Number.isInteger(i) && i >= 0 && i < n;
@@ -65,7 +66,7 @@ function parse(text: string): Backup {
     || !(p.size === undefined || num(p.size)) || !(p.print == null || typeof p.print === 'string')).length;
   const badRows = b.progress.filter(p => !p || !okRef(p.part) || !isProgress({ ...p, id: 'x', part: 'x' })).length
     + b.bookmarks.filter(m => !m || !okRef(m.part) || !(m.id === undefined || (typeof m.id === 'string' && m.id.length > 0)) || !isBookmark({ ...m, id: 'x', part: 'x' })).length;
-  if (badParts || badRows) throw new Error(`This backup is damaged: ${badParts + badRows} ${badParts + badRows === 1 ? 'entry' : 'entries'} in it can't be read. Nothing was changed.`);
+  if (badParts || badRows) throw new AppError(`This backup is damaged: ${badParts + badRows} ${badParts + badRows === 1 ? 'entry' : 'entries'} in it can't be read. Nothing was changed.`);
   return b as Backup;
 }
 
@@ -96,7 +97,7 @@ export function restoreBackup(text: string, d: Pick<Data, 'tracks' | 'progress' 
   // The allowance covers a length estimated from tags (variable bit rate MP3s), which can be a little short of the real one.
   const fits = (i: number, at: number) => { const t = match[i]; return !t || t.duration === null || at <= t.duration * 1.1 + 5; };
   const bad = b.progress.filter(p => !fits(p.part, p.at)).length + b.bookmarks.filter(m => !fits(m.part, m.at)).length;
-  if (bad) throw new Error(`This backup doesn't fit the files on this phone: ${bad} ${bad === 1 ? 'place is' : 'places are'} past the end of ${bad === 1 ? 'its file' : 'their files'}. Nothing was changed.`);
+  if (bad) throw new AppError(`This backup doesn't fit the files on this phone: ${bad} ${bad === 1 ? 'place is' : 'places are'} past the end of ${bad === 1 ? 'its file' : 'their files'}. Nothing was changed.`);
   const fileOf = new Map(d.tracks.map(t => [t.id, t.file]));
 
   const progress = d.progress.slice();

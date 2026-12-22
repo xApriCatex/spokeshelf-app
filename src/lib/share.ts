@@ -1,6 +1,7 @@
 // Browser preview versions: the backup downloads, and restore uses the browser's file chooser.
+import { AppError } from './error-words';
 export async function shareText(text: string, name: string, mimeType: string, stillAllowed?: () => boolean, refusal = 'This can no longer be shared.') {
-  if (stillAllowed && !stillAllowed()) throw new Error(refusal);
+  if (stillAllowed && !stillAllowed()) throw new AppError(refusal);
   const url = URL.createObjectURL(new Blob([text], { type: mimeType }));
   const a = document.createElement('a');
   a.href = url;
@@ -24,7 +25,7 @@ export async function pickText(): Promise<string | null> {
     input.onchange = () => {
       const f = input.files?.[0];
       if (!f) { resolve(null); return; }
-      f.text().then(resolve, e => { console.warn('backup read', e); reject(new Error(READ_FAILED)); });
+      f.text().then(resolve, e => { console.warn('backup read', e); reject(new AppError(READ_FAILED)); });
     };
     input.click();
   });

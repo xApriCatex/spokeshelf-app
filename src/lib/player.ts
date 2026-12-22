@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from 'react';
 
 import { bookOfPart, bookTime, chapterAt, partAt, progressFor, type Book } from './library';
+import { AppError } from './error-words';
 import { getBook, getBooks, getData, ownSpeedOn, saveProgress, setBookSpeed, setCurrent, setFinished as storeSetFinished, setFlash, setSetting, speedFor,
   startAgain as storeStartAgain } from './store';
 
@@ -105,7 +106,7 @@ export const retry = () => start();
 
 export const SPEED_STALE = 'The speed choices changed (Pro or the book changed). Open Speed again.';
 export function setSpeed(rate: number, scope?: { key: string; own: boolean }) {
-  if (scope && (book?.key !== scope.key || (!!book && ownSpeedOn(book)) !== scope.own)) throw new Error(SPEED_STALE);
+  if (scope && (book?.key !== scope.key || (!!book && ownSpeedOn(book)) !== scope.own)) throw new AppError(SPEED_STALE);
   if (book && ownSpeedOn(book)) setBookSpeed(book, rate);
   else setSetting('speed', rate);
 }
