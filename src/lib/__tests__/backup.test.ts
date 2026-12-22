@@ -54,6 +54,7 @@ test('43hs: count orphans and damaged rows once and refuse an entirely unreadabl
   const { backupCheck } = jest.requireActual('../backup');
   const orphan = { id: 'b', part: 'gone', at: 1, note: '', createdAt: 1 };
   const data = { tracks: [], bookmarks: [orphan], progress: [] };
-  expect(backupCheck(data, 1)).toEqual({ missing: 2, readable: 0 });
+  expect(() => backupCheck(data, 1)).toThrow(/no readable/i);
+  expect(backupCheck({ ...data, tracks: [{ id: 'ok' }], progress: [{ part: 'ok' }] }, 1)).toEqual({ missing: 2, readable: 1 });
   expect(backupCheck({ ...data, tracks: [{ id: 'gone' }] }, 1)).toEqual({ missing: 1, readable: 1 });
 });

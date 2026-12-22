@@ -32,6 +32,7 @@ export function backupCheck(d: Pick<Data, 'tracks' | 'missing' | 'progress' | 'b
     if (ids.has(row.part)) readable++;
     else missing++;
   }
+  if (!readable) throw new AppError('There are no readable places or bookmarks to save.');
   return { missing, readable };
 }
 

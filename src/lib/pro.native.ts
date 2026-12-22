@@ -390,7 +390,7 @@ function armBuyTimer() {
     if (run !== buyRun || !state.busy || restoring || AppState.currentState !== 'active') return;
     buyRun++;
     gaveUp = true;
-    set({ busy: false, error: BUY_FAILED });
+    set({ busy: false });
     void refresh();
   }, BUY_MS);
   (buyTimer as { unref?: () => void }).unref?.();
@@ -423,6 +423,7 @@ function listen(kit: typeof IAP): boolean {
     kit.purchaseErrorListener(e => {
       if (isPending(e.code)) return waiting();
       if (isPro() || crossed || restoring || !state.busy) return;
+      crossed = true;
       set({ busy: false, error: e.code === kit.ErrorCode.UserCancelled ? null : purchaseWords(e, NO_STORE, BUY_FAILED) });
     });
   } catch {
@@ -505,7 +506,8 @@ export async function buy() {
   if (!state.price || state.product !== 'ready') return;
   const ask = priceAsk;
   const run = ++buyRun;
-  crossed = gaveUp || openBuys > 0;
+  // An untagged listener error can belong to any previous request, even after its promise settled.
+  crossed = gaveUp || openBuys > 0 || run > 1;
   set({ busy: true, error: null });
   armBuyTimer();
   if (!(await connect()) || !iap) {
@@ -628,12 +630,12 @@ async function doRestore(dropped: () => boolean, wasPro: boolean): Promise<Resto
       await grantAndFinish(list);
       return isPro() ? 'restored' : 'none';
     }
-    if (synced && !newerAsking(ask)) {
+    if ((synced || reported) && !newerAsking(ask)) {
       answered = ask;
       // Apple answered "not owned": Pro goes (a refund, saved before the answer so a restart cannot bring it back), and
       // a declined Ask to Buy wait ends. "None found" never keeps Pro switched on.
       await rememberNotOwned();
-      return isPro() ? 'restored' : 'none'; // a purchase approved while the refund was saving
+      return isPro() ? 'restored' : synced ? 'none' : 'failed'; // a purchase approved while the refund was saving
     }
     return found(wasPro);
   } finally {

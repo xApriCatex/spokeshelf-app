@@ -41,8 +41,7 @@ export default function Settings() {
       await P.flushPlace();
       // Saving a backup is free (UX review 2026-11-28): a lost place is what rival listeners rate one star.
       const snapshot = getData();
-      const { missing, readable } = backupCheck(snapshot, backupMissing());
-      if (!readable) return notify("Couldn't save the backup", 'There are no places or bookmarks to save.');
+      const { missing } = backupCheck(snapshot, backupMissing());
       if (missing && !await confirm('Save a partial backup?',
         `${plural(missing, 'saved item', 'saved items')} could not be read and will be left out.`, 'Save anyway')) return;
       await shareText(makeBackup(snapshot), backupName(), 'application/json');

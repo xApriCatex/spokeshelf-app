@@ -146,7 +146,7 @@ test('43hk: giving up releases Files and discards late book and backup copies', 
   const picker = require('../file-wait');
   const first = later<{ uri: string }>();
   const uri = ROOT + '/tmp/Inbox/book.mp3';
-  putFile(uri, {});
+  phone().files.set(uri, { bytes: new Uint8Array(1), mtime: 1 });
   const a = I.pickAudio({ pickFileAsync: () => first.promise });
   expect(picker.waitingForFile()).toBe(true);
   picker.cancelFileWait();
@@ -160,7 +160,7 @@ test('43hk: giving up releases Files and discards late book and backup copies', 
   expect(picker.waitingForFile()).toBe(true);
   picker.cancelFileWait();
   const backup = ROOT + '/Caches/old.json';
-  putFile(backup, {});
+  phone().files.set(backup, { bytes: new Uint8Array(1), mtime: 1 });
   second.resolve({ canceled: false, assets: [{ uri: backup }] });
   await expect(b).resolves.toBeNull();
   await flush();
