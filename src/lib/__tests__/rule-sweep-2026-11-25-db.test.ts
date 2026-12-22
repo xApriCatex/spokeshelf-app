@@ -139,6 +139,11 @@ test('43hn: a full phone that refuses the copy still opens the books, and nothin
   expect(() => db.replaceAll({ progress: [], bookmarks: [] })).toThrow();
   expect(raw.prepare("SELECT json FROM bookmark WHERE id = 'm'").get()).toEqual({ json: '{' });
   raw.exec('DROP TRIGGER full'); // room again
+  // A restore that fails half way is undone, copy and all: the original is still owed at the next try.
+  raw.exec("CREATE TRIGGER stop BEFORE INSERT ON bookmark WHEN NEW.id = 'z' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  expect(() => db.replaceAll({ progress: [], bookmarks: [mark('m', 'a', 'new'), mark('z', 'a', 'new')] })).toThrow();
+  expect(raw.prepare("SELECT json FROM bookmark WHERE id = 'm'").get()).toEqual({ json: '{' });
+  raw.exec('DROP TRIGGER stop');
   db.putBookmark(mark('m', 'a', 'new'));
   db.putSetting('theme', 'dark');
   expect(db.backupMissing()).toBe(0);

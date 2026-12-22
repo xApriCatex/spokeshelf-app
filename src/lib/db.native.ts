@@ -68,8 +68,13 @@ let depth = 0;
 function tx(f: () => void) {
   if (depth) { f(); return; }
   const d = open();
+  let saved = false;
   depth++;
-  try { d.withTransactionSync(f); } finally { depth--; }
+  try { d.withTransactionSync(f); saved = true; } finally {
+    depth--;
+    if (saved && replaced.length) uncopied = uncopied.filter(r => !replaced.some(x => x.table === r.table && (x.id === undefined || x.id === r.id)));
+    replaced = [];
+  }
 }
 export const batch = tx;
 
@@ -97,11 +102,15 @@ function preserve(d: SQLite.SQLiteDatabase, table: Source, id: string) {
 
 // A full phone can refuse the copy. The books still open: the damaged row stays where it is, and is copied before anything replaces it.
 let uncopied: { table: Source; id: string }[] = [];
+// Copied and replaced by the change now running: no longer owed only once that whole change is saved (a failed one is undone, copy and all).
+let replaced: { table: Source; id?: string }[] = [];
 function keep(d: SQLite.SQLiteDatabase, table: Source, id: string) {
   try { preserve(d, table, id); } catch (e) { console.warn('keeping a damaged row', e); uncopied.push({ table, id }); }
 }
 function keepFirst(table: Source, id?: string) {
+  if (replaced.some(r => r.table === table && (r.id === undefined || r.id === id))) return;
   for (const r of uncopied) if (r.table === table && (id === undefined || r.id === id)) preserve(open(), table, r.id);
+  replaced.push({ table, id });
 }
 
 function hasRescue(d: SQLite.SQLiteDatabase) {
@@ -192,7 +201,6 @@ function saveRow(table: 'progress' | 'bookmark', row: Progress | Bookmark) {
     if (rescue) d.runSync('UPDATE unreadable SET missing = 0 WHERE source = ? AND item = ? AND missing = 1', table, row.id);
   };
   if (rescue) tx(write); else write();
-  if (owed) uncopied = uncopied.filter(r => r.table !== table || r.id !== row.id);
 }
 export const putProgress = (p: Progress) => saveRow('progress', p);
 export const delProgress = (ids: readonly string[]) => { if (ids.length) tx(() => ids.forEach(id => open().runSync('DELETE FROM progress WHERE id = ?', id))); };
@@ -200,9 +208,9 @@ export const putBookmark = (m: Bookmark) => saveRow('bookmark', m);
 export const delBookmarks = (ids: readonly string[]) => { if (ids.length) tx(() => ids.forEach(id => open().runSync('DELETE FROM bookmark WHERE id = ?', id))); };
 
 export function putSetting(key: string, value: unknown) {
-  keepFirst('setting', key);
-  open().runSync('INSERT OR REPLACE INTO setting (key, value) VALUES (?, ?)', key, JSON.stringify(value));
-  uncopied = uncopied.filter(r => r.table !== 'setting' || r.id !== key);
+  const write = () => { open().runSync('INSERT OR REPLACE INTO setting (key, value) VALUES (?, ?)', key, JSON.stringify(value)); };
+  if (!uncopied.some(r => r.table === 'setting' && r.id === key)) return write();
+  tx(() => { keepFirst('setting', key); write(); });
 }
 
 /** Replaces progress and bookmarks in one step (restoring a library backup). */
@@ -216,5 +224,4 @@ export function replaceAll(next: Pick<Data, 'progress' | 'bookmarks'>) {
     next.progress.forEach(putProgress);
     next.bookmarks.forEach(putBookmark);
   });
-  uncopied = uncopied.filter(r => r.table !== 'progress' && r.table !== 'bookmark');
 }
