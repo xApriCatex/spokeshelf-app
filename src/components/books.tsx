@@ -168,7 +168,7 @@ function playFrom(b: Book, m: Bookmark) {
 }
 
 async function editNote(m: Bookmark) {
-  const note = await ask(m.note ? 'Edit note' : 'Add a note', 'A few words to remember this place by.', 'Save', m.note);
+  const note = await ask(m.note ? 'Edit note' : 'Add a note', 'Leave this blank to keep the bookmark without a note.', 'Save', m.note);
   if (note !== null) attempt(() => setBookmarkNote(m.id, note));
 }
 

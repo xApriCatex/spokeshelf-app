@@ -140,3 +140,29 @@ describe('the cover tidy-up (43dh)', () => {
     expect(phone().files.has(COVER)).toBe(false);
   });
 });
+
+test('43hk: giving up releases Files and discards late book and backup copies', async () => {
+  const { I, Sh } = open();
+  const picker = require('../file-wait');
+  const first = later<{ uri: string }>();
+  const uri = ROOT + '/tmp/Inbox/book.mp3';
+  putFile(uri, {});
+  const a = I.pickAudio({ pickFileAsync: () => first.promise });
+  expect(picker.waitingForFile()).toBe(true);
+  picker.cancelFileWait();
+  await expect(a).resolves.toBeNull();
+  const second = later<unknown>();
+  mockPick.mockReturnValueOnce(second.promise);
+  const b = Sh.pickText();
+  first.resolve({ uri });
+  await flush();
+  expect(phone().files.has(uri)).toBe(false);
+  expect(picker.waitingForFile()).toBe(true);
+  picker.cancelFileWait();
+  const backup = ROOT + '/Caches/old.json';
+  putFile(backup, {});
+  second.resolve({ canceled: false, assets: [{ uri: backup }] });
+  await expect(b).resolves.toBeNull();
+  await flush();
+  expect(phone().files.has(backup)).toBe(false);
+});

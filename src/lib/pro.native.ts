@@ -29,6 +29,8 @@ const listeners = new Set<() => void>();
 
 function set(next: Partial<ProState>) {
   state = { ...state, ...next };
+  if (state.status === 'waiting') state.error = WAITING;
+  if (!state.busy && buyTimer) { clearTimeout(buyTimer); buyTimer = null; }
   listeners.forEach(l => l());
 }
 
@@ -57,7 +59,7 @@ export function isPro() {
 
 
 function grant() {
-  set({ status: 'owned', busy: false, error: null });
+  set({ status: 'owned', busy: !!restoring, error: null });
   return remember('1');
 }
 
@@ -227,7 +229,7 @@ function waiting() {
   if (state.status === 'owned') return;
   // A newer fact than any check still in flight: an older "not owned" must not clear the wait and re-enable Buy (43fd).
   answered = ++issued;
-  set({ status: 'waiting', busy: false, error: WAITING });
+  set({ status: 'waiting', busy: !!restoring, error: WAITING });
 }
 
 const isPending = (code: unknown) => !!iap && (code === iap.ErrorCode.DeferredPayment || code === iap.ErrorCode.Pending);
@@ -236,13 +238,29 @@ const isPending = (code: unknown) => !!iap && (code === iap.ErrorCode.DeferredPa
 const revoked = (p: object) => (p as { revocationDateIOS?: number | null }).revocationDateIOS != null;
 
 /** An empty list is an answer. Null means the store could not answer. */
-async function owns(): Promise<IAP.Purchase[] | null> {
+let reported: IAP.Purchase | null = null;
+const live = (p: IAP.Purchase) => p.productId === SKU && p.purchaseState !== 'pending' && !revoked(p);
+
+// Only the matching refund or a successful account sync can disprove a live notice.
+async function takenBack(p: IAP.Purchase, synced: boolean) {
+  const kit = iap;
+  if (!kit) return false;
+  const all = await limited(async () => kit.getAvailablePurchases({ onlyIncludeActiveItemsIOS: false }), null, STORE_MS);
+  if (!all || all.some(live)) return false;
+  const mine = all.find(t => t.productId === SKU && t.id === p.id);
+  return mine ? revoked(mine) : synced;
+}
+
+async function owns(synced = false): Promise<IAP.Purchase[] | null> {
   const kit = iap;
   if (!kit) return null;
+  const mine = reported;
   try {
     const list = await limited(() => kit.getAvailablePurchases({ onlyIncludeActiveItemsIOS: true }), null, STORE_MS);
     if (!list) return null; // StoreKit never answered: unknown, asked again later
-    return list.filter(p => p.productId === SKU && p.purchaseState !== 'pending' && !revoked(p));
+    const active = list.filter(live);
+    if (active.length || !mine || mine !== reported) return active;
+    return await takenBack(mine, synced) ? [] : [mine];
   } catch {
     return null;
   }
@@ -255,9 +273,9 @@ let answered = 0;
 // asking (as in 1.0; APP-CHECKLIST 41b, 43gm): if that one then gets no answer, the remembered purchase stands.
 const asking = new Set<number>();
 const newerAsking = (ask: number) => [...asking].some(q => q > ask);
-async function ownsFor(ask: number): Promise<IAP.Purchase[] | null> {
+async function ownsFor(ask: number, synced: boolean): Promise<IAP.Purchase[] | null> {
   asking.add(ask);
-  try { return await owns(); } finally { asking.delete(ask); }
+  try { return await owns(synced); } finally { asking.delete(ask); }
 }
 
 async function grantAndFinish(purchases: IAP.Purchase[]) {
@@ -275,6 +293,7 @@ async function grantAndFinish(purchases: IAP.Purchase[]) {
 }
 
 function rememberNotOwned() {
+  reported = null;
   // 43gm (as in 1.0): a keychain that could not be read is not overwritten with "not owned": it may hold the purchase, and
   // a newer "0" would outrank it at every later offline launch. Free is shown; it is recorded once the keychain reads.
   // The same while the keychain read failed even though another copy answered: it may hold a newer purchase. The answer
@@ -314,7 +333,7 @@ async function check(ask: number) {
       if (state.error === CHECK_FAILED) set({ error: null }); // rule 43ch: its cause is gone
       // 43gm: a purchase that turns up once the keychain reads unlocks again, even after a "not owned" that could not be
       // recorded; this check asks Apple next, and a store that cannot be asked keeps the payer unlocked.
-      const late = !!answered && answered === unrecordedNo && !keyUnread;
+      const late = !!answered && answered === unrecordedNo && !keyUnread && latest?.v !== '0';
       if (cached === '1' && (!answered || late) && iap && !nativeBroken && state.status !== 'owned') set({ status: 'owned' });
     }
   }
@@ -342,7 +361,7 @@ async function check(ask: number) {
   }
   // Rule 41b: an answer to an older question never overrules a newer one, a "yes" no more than a "no".
   if (ask < answered) return;
-  if (!list.length && newerAsking(ask)) return;
+  if (!list.length && (newerAsking(ask) || state.status === 'waiting')) return;
   answered = ask;
   if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
   if (state.error === CHECK_FAILED) set({ error: null }); // rule 43ch: Apple answered, so the purchase was checked
@@ -357,7 +376,24 @@ function retrySoon() {
 // One shared connection attempt: buy, restore and the price all wait for it. A failed attempt can be retried.
 let connecting: Promise<boolean> | null = null;
 let listening = false;
-let purchasePrompt: number | null = null;
+let buyRun = 0;
+let openBuys = 0;
+let crossed = false;
+let gaveUp = false;
+export const BUY_MS = 60_000;
+let buyTimer: ReturnType<typeof setTimeout> | null = null;
+function armBuyTimer() {
+  if (buyTimer) clearTimeout(buyTimer);
+  const run = buyRun;
+  buyTimer = setTimeout(() => {
+    if (run !== buyRun || !state.busy || restoring || AppState.currentState !== 'active') return;
+    buyRun++;
+    gaveUp = true;
+    set({ busy: false, error: BUY_FAILED });
+    void refresh();
+  }, BUY_MS);
+  (buyTimer as { unref?: () => void }).unref?.();
+}
 
 /** Registers the store listeners once. False when the store module refused them (its native half is missing). */
 function listen(kit: typeof IAP): boolean {
@@ -369,28 +405,23 @@ function listen(kit: typeof IAP): boolean {
     bought = kit.purchaseUpdatedListener(async p => {
       if (p.productId !== SKU) return;
       if (p.purchaseState === 'pending') return waiting();
-      if (revoked(p)) return void refresh(); // a refund delivered live: ask Apple what is owned now, never unlock
-      const prompt = purchasePrompt;
-      purchasePrompt = null;
-      if (prompt !== null && prompt < answered && !isPro()) {
-        const ask = ++issued;
-        const list = await ownsFor(ask);
-        if (ask < answered) return;
-        if (list !== null && !(list.length === 0 && newerAsking(ask))) {
-          answered = ask;
-          if (list.length) await grantAndFinish(list);
-          else { set({ busy: false }); await rememberNotOwned(); }
-          return;
-        }
-        // Apple's purchase event is still evidence when the new lookup could not answer.
+      if (revoked(p)) {
+        if (reported?.id === p.id) reported = null;
+        answered = ++issued;
+        return refresh();
       }
-      answered = ++issued;
-      await grantAndFinish([p]);
+      reported = p;
+      const event = answered = ++issued;
+      const save = grantAndFinish([p]);
+      if (await takenBack(p, false) && answered === event) {
+        reported = null;
+        await revoke();
+      }
+      await save;
     });
     kit.purchaseErrorListener(e => {
       if (isPending(e.code)) return waiting();
-      if (isPro()) return;
-      purchasePrompt = null;
+      if (isPro() || crossed || restoring || !state.busy) return;
       set({ busy: false, error: e.code === kit.ErrorCode.UserCancelled ? null : purchaseWords(e, NO_STORE, BUY_FAILED) });
     });
   } catch {
@@ -403,7 +434,7 @@ function listen(kit: typeof IAP): boolean {
   listening = true;
   // Rule 40z: a purchase approved, refunded or restored elsewhere shows when the app comes back to the front.
   AppState.addEventListener('change', s => {
-    if (s === 'active') { void refresh(); void loadPrice(); restoreBackOnScreen(); } // the price too: Apple's can change while the app sleeps
+    if (s === 'active') { void refresh(); void loadPrice(); restoreBackOnScreen(); if (state.busy && !restoring) armBuyTimer(); } // the price too: Apple's can change while the app sleeps
   });
   return true;
 }
@@ -472,24 +503,27 @@ export async function buy() {
   if (state.product === 'failed') { await loadPrice(); return; }
   if (!state.price || state.product !== 'ready') return;
   const ask = priceAsk;
+  const run = ++buyRun;
+  crossed = gaveUp || openBuys > 0;
   set({ busy: true, error: null });
+  armBuyTimer();
   if (!(await connect()) || !iap) {
-    set({ busy: false, error: iap && !nativeBroken ? NO_STORE : STORE_MISSING });
+    if (run === buyRun && state.busy) set({ busy: false, error: iap && !nativeBroken ? NO_STORE : STORE_MISSING });
     return;
   }
-  if (ask !== priceAsk || !state.busy) { set({ busy: false }); return; }
+  if (run !== buyRun || !state.busy) return;
+  if (ask !== priceAsk) { set({ busy: false }); return; }
   try {
-    purchasePrompt = ++issued;
+    openBuys++;
     await iap.requestPurchase({ request: { apple: { sku: SKU } }, type: 'in-app' });
   } catch (e) {
     // Usually also reported by purchaseErrorListener; handled here too so a failure is never silent.
     const err = e as { code?: string; message?: string };
     if (isPending(err?.code)) return waiting();
-    purchasePrompt = null;
-    if (!isPro()) {
+    if (!isPro() && run === buyRun && state.busy) {
       set({ busy: false, error: err?.code === iap.ErrorCode.UserCancelled ? null : purchaseWords(err, NO_STORE, BUY_FAILED) });
     }
-  }
+  } finally { openBuys--; }
 }
 
 /** Restore: asks Apple to sync this account's purchases, then checks again. */
@@ -529,6 +563,8 @@ function giveUpStuckRestore() {
 export function restore(): Promise<RestoreResult> {
   // A second tap while the first is still asking Apple gets the same answer, never a false "none found".
   if (restoring) return restoring;
+  buyRun++;
+  if (buyTimer) { clearTimeout(buyTimer); buyTimer = null; }
   const run = ++restoreRun;
   const wasPro = isPro();
   const dropped = new Promise<RestoreResult>(res => { dropRestore = () => res(found(wasPro)); });
@@ -569,7 +605,7 @@ async function doRestore(dropped: () => boolean, wasPro: boolean): Promise<Resto
       synced = false;
     }
     if (dropped()) return 'failed'; // given up on while it waited: a newer Restore or check decides
-    let list = await ownsFor(ask);
+    let list = await ownsFor(ask, synced);
     // Dropped while the lookup waited: it must not ask again either, since each new question would overrule a newer
     // check's answer (a paying user's "owned" thrown away).
     if (dropped()) return 'failed';
@@ -580,7 +616,7 @@ async function doRestore(dropped: () => boolean, wasPro: boolean): Promise<Resto
     for (let i = 0; i < 2 && ask < answered; i++) {
       if (dropped()) return 'failed';
       ask = ++issued;
-      list = await ownsFor(ask);
+      list = await ownsFor(ask, synced);
     }
     if (dropped()) return 'failed';
     if (list === null) retrySoon(); // no answer in time: ask again in a minute

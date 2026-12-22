@@ -3,7 +3,7 @@
 import * as SQLite from 'expo-sqlite';
 
 import type { Bookmark, Progress, Track } from './library';
-import { checkData, isTrack, type Data } from './model';
+import { checkData, isBookmark, isProgress, isTrack, type Data } from './model';
 import { dirUri, support } from './paths.native';
 import { AppError } from './error-words';
 
@@ -83,15 +83,48 @@ function requireTrackIndex() {
   if (trackIndexUnreadable()) throw new AppError("Couldn't read the saved file index.");
 }
 
-const jsonRows = (d: SQLite.SQLiteDatabase, table: 'progress' | 'bookmark' | 'missing_track') =>
-  d.getAllSync<{ json: string }>(`SELECT json FROM ${table}`).map(r => { try { return JSON.parse(r.json); } catch { return null; } });
+// Preserve the original bytes inside SQLite, even if the bridge truncates damaged text.
+type Source = 'progress' | 'bookmark' | 'setting' | 'missing_track';
+function preserve(d: SQLite.SQLiteDatabase, table: Source, id: string) {
+  const [key, value] = table === 'setting' ? ['key', 'value'] : ['id', 'json'];
+  d.execSync(`CREATE TABLE IF NOT EXISTS unreadable (
+    name INTEGER PRIMARY KEY, source TEXT, item TEXT, original TEXT, missing INTEGER DEFAULT 1)`);
+  d.runSync(`INSERT INTO unreadable (source, item, original)
+    SELECT ?, ${key}, ${value} FROM ${table} WHERE ${key} = ? AND NOT EXISTS
+    (SELECT 1 FROM unreadable WHERE source = ? AND item = ? AND original = ${table}.${value} AND missing = 1)`,
+    table, id, table, id);
+}
+
+function hasRescue(d: SQLite.SQLiteDatabase) {
+  return !!d.getFirstSync("SELECT 1 FROM sqlite_master WHERE type='table' AND name='unreadable'");
+}
+
+export function backupMissing() {
+  const d = open();
+  return hasRescue(d) ? d.getFirstSync<{ n: number }>(`SELECT count(*) AS n FROM
+    (SELECT DISTINCT source, item FROM unreadable WHERE missing = 1 AND source IN ('progress','bookmark'))`)!.n : 0;
+}
+
+function jsonRows(d: SQLite.SQLiteDatabase, table: Exclude<Source, 'setting'>) {
+  const valid = table === 'progress' ? isProgress : table === 'bookmark' ? isBookmark : isTrack;
+  return d.getAllSync<{ id: string; json: string }>(`SELECT id, json FROM ${table}`).map(r => {
+    let row;
+    try { row = JSON.parse(r.json); } catch { /* preserved below */ }
+    if (valid(row) && row.id === r.id) return row;
+    preserve(d, table, r.id);
+    return null;
+  });
+}
 
 export function loadAll(): Data {
   const d = open();
   unparsed = 0;
   const settings: Record<string, unknown> = {};
   for (const r of d.getAllSync<{ key: string; value: string }>('SELECT * FROM setting')) {
-    try { settings[r.key] = JSON.parse(r.value); } catch { unparsed++; }
+    try {
+      settings[r.key] = JSON.parse(r.value);
+      if (checkData({ settings: { [r.key]: settings[r.key] } }).bad) preserve(d, 'setting', r.key);
+    } catch { unparsed++; preserve(d, 'setting', r.key); }
   }
   const settingsUnparsed = unparsed;
   const rows = d.getAllSync<Record<string, unknown>>('SELECT * FROM track').map(trackFrom);
@@ -137,9 +170,18 @@ export function delTracks(ids: readonly string[]) {
   tx(() => { for (const id of ids) d.runSync('DELETE FROM track WHERE id = ?', id); });
 }
 
-export const putProgress = (p: Progress) => open().runSync('INSERT OR REPLACE INTO progress (id, json) VALUES (?, ?)', p.id, JSON.stringify(p));
+function saveRow(table: 'progress' | 'bookmark', row: Progress | Bookmark) {
+  const d = open();
+  const rescue = hasRescue(d);
+  const write = () => {
+    d.runSync(`INSERT OR REPLACE INTO ${table} (id, json) VALUES (?, ?)`, row.id, JSON.stringify(row));
+    if (rescue) d.runSync('UPDATE unreadable SET missing = 0 WHERE source = ? AND item = ? AND missing = 1', table, row.id);
+  };
+  if (rescue) tx(write); else write();
+}
+export const putProgress = (p: Progress) => saveRow('progress', p);
 export const delProgress = (ids: readonly string[]) => { if (ids.length) tx(() => ids.forEach(id => open().runSync('DELETE FROM progress WHERE id = ?', id))); };
-export const putBookmark = (m: Bookmark) => open().runSync('INSERT OR REPLACE INTO bookmark (id, json) VALUES (?, ?)', m.id, JSON.stringify(m));
+export const putBookmark = (m: Bookmark) => saveRow('bookmark', m);
 export const delBookmarks = (ids: readonly string[]) => { if (ids.length) tx(() => ids.forEach(id => open().runSync('DELETE FROM bookmark WHERE id = ?', id))); };
 
 export function putSetting(key: string, value: unknown) {

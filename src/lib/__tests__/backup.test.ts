@@ -49,3 +49,11 @@ describe('library backup', () => {
     expect(() => restoreBackup(JSON.stringify(bad), old)).toThrow(/damaged: 1 entry/);
   });
 });
+
+test('43hs: count orphans and damaged rows once and refuse an entirely unreadable backup', () => {
+  const { backupCheck } = jest.requireActual('../backup');
+  const orphan = { id: 'b', part: 'gone', at: 1, note: '', createdAt: 1 };
+  const data = { tracks: [], bookmarks: [orphan], progress: [] };
+  expect(backupCheck(data, 1)).toEqual({ missing: 2, readable: 0 });
+  expect(backupCheck({ ...data, tracks: [{ id: 'gone' }] }, 1)).toEqual({ missing: 1, readable: 1 });
+});

@@ -1,4 +1,5 @@
 // Getting a file out of (and back into) the phone: the share sheet to save a backup, the file picker to restore one.
+import { waitForFile } from './file-wait';
 import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
@@ -43,18 +44,15 @@ export const READ_FAILED = "Spokeshelf couldn't read that file. Nothing was chan
  * Lets the user pick a backup file; returns its text, or null if they cancelled (or a picker is already open: one at a
  * time, rule 43ce). A picker or file that fails gets a plain refusal; every outcome lets the next pick open.
  */
-let picking = false;
 export async function pickText(): Promise<string | null> {
-  if (picking) return null;
-  picking = true;
-  try {
+  return waitForFile(async cancelled => {
     let r: DocumentPicker.DocumentPickerResult;
     try { r = await DocumentPicker.getDocumentAsync({ type: ['application/json', 'public.json', '*/*'], copyToCacheDirectory: true }); }
     catch (e) { console.warn('backup picker', e); throw new AppError(PICK_FAILED); }
     if (r.canceled || !r.assets?.[0]) return null;
     const f = new File(r.assets[0].uri);
-    try { return f.textSync(); }
+    try { return cancelled() ? null : f.textSync(); }
     catch (e) { console.warn('backup read', e); throw new AppError(READ_FAILED); }
     finally { try { if (f.exists) f.delete(); } catch { /* as above */ } }
-  } finally { picking = false; }
+  });
 }

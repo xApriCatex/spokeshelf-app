@@ -25,6 +25,16 @@ export const backupName = (d = new Date()) =>
 const looseKey = (p: { title: string; album: string | null; duration: number | null }) =>
   `${sortKey(p.title)}|${sortKey(p.album)}|${Math.round(p.duration ?? -1)}`;
 
+export function backupCheck(d: Pick<Data, 'tracks' | 'missing' | 'progress' | 'bookmarks'>, damaged: number) {
+  const ids = new Set([...(d.missing ?? []), ...d.tracks].map(t => t.id));
+  let missing = damaged, readable = 0;
+  for (const row of [...d.progress, ...d.bookmarks]) {
+    if (ids.has(row.part)) readable++;
+    else missing++;
+  }
+  return { missing, readable };
+}
+
 export function makeBackup(d: Pick<Data, 'tracks' | 'missing' | 'progress' | 'bookmarks'>, now = Date.now()): string {
   const parts: Part[] = [];
   const at = new Map<string, number>();

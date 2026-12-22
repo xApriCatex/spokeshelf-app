@@ -191,6 +191,8 @@ test('a timed-out file swap serializes behind the raw move and eventually saves 
   phone().keychainWriteFail = true;
   void phone().iap.onPurchase!(purchased);
   await tick(7000);
+  phone().iap.owned = true;
+  phone().iap.revoked = true;
   await pro.refresh();
   await tick(2000);
   expect(moves).toHaveBeenCalledTimes(1);
@@ -315,7 +317,8 @@ test('a late purchase prompt event is checked again after a newer negative store
   await pro.refresh();
   await phone().iap.onPurchase!(purchased);
   expect(kit.getAvailablePurchases).toHaveBeenCalledTimes(2);
-  expect(pro.isPro()).toBe(false);
+  expect(kit.getAvailablePurchases).toHaveBeenLastCalledWith({ onlyIncludeActiveItemsIOS: false });
+  expect(pro.isPro()).toBe(true);
 });
 
 test('a price change during the buy handoff stops the native purchase sheet', async () => {

@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { AccessibilityInfo, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useClock } from '@/components/ui';
+import { cancelFileWait, useFileWait } from '@/lib/file-wait';
 import { scan } from '@/lib/importer';
 import { retryProSave, usePro } from '@/lib/pro';
 import { dismissProblem, retrySaving, useNotices } from '@/lib/store';
@@ -20,6 +21,7 @@ const fresh = (at: number, now: number, ms: number) => at <= now + 2000 && now -
 /** One instance, in the root layout, speaks each message; `silent` copies (inside the iPhone's player sheet, which covers
  * the root) only show it, so VoiceOver never hears a message twice. */
 export function Notices({ silent }: { silent?: boolean } = {}) {
+  const picking = useFileWait();
   const n = useNotices();
   const pro = usePro();
   const now = useClock(1000);
@@ -35,6 +37,14 @@ export function Notices({ silent }: { silent?: boolean } = {}) {
   useEffect(() => {
     if (spoken && !silent && Platform.OS !== 'android') AccessibilityInfo.announceForAccessibility(words);
   }, [spoken]); // eslint-disable-line react-hooks/exhaustive-deps -- once per message, not on every tick
+  if (picking) return (
+    <View style={st.bar} accessibilityLiveRegion="polite">
+      <Text style={st.text}>Waiting for Files…</Text>
+      <Pressable onPress={cancelFileWait} accessibilityRole="button" accessibilityLabel="Cancel" hitSlop={12}>
+        <Text style={[st.text, st.action]}>Cancel</Text>
+      </Pressable>
+    </View>
+  );
   if (failed || unread) {
     return (
       <View style={st.bar} accessibilityLiveRegion="polite">

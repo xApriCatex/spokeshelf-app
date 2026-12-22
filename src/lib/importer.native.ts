@@ -8,7 +8,7 @@
 import { useSyncExternalStore } from 'react';
 import { requireOptionalNativeModule } from 'expo';
 import { AppState } from 'react-native';
-import { Directory, File } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 
 import { extOf, freeName, kindOf, safeName, whyNot } from './formats';
 import { type Book, sortKey, type Track } from './library';
@@ -19,6 +19,7 @@ import { bookFolder, coverName, freshen, PRINT_BYTES, printOf, printStart, recon
 import { loadProblem, trackIndexUnreadable } from './db';
 import { applyScan, forgetDeletedParts, getData, libraryUnreadable, savingBlocked, setFlash } from './store';
 import { readTags } from './tags';
+import { waitForFile } from './file-wait';
 import { AppError, errorWords } from './error-words';
 
 // ---- progress the screens can show ("Adding files: 120 of 400") ----
@@ -347,11 +348,21 @@ type NativePicker = { pickFileAsync?: (o: object) => Promise<{ uri: string } | {
  * never opened would look like the listener changed their mind. Null only when they really cancelled.
  */
 // Rule 43ce: one picker at a time. A second tap while it is open does nothing; every outcome lets the next one open.
-let picking = false;
+function discardCopies(files: File[]) {
+  const roots = [dirUri(Paths.cache), dirUri(Paths.document.parentDirectory) + '/tmp'];
+  for (const f of files) {
+    try {
+      if (roots.some(root => f.uri.startsWith(root + '/')) && f.exists) f.delete();
+    } catch { /* iOS also clears its temporary files */ }
+  }
+}
 export async function pickAudio(native: NativePicker | null = requireOptionalNativeModule<NativePicker>('FileSystem')): Promise<File[] | null> {
-  if (picking) return null;
-  picking = true;
-  try { return await pickOnce(native); } finally { picking = false; }
+  return waitForFile(async cancelled => {
+    const files = await pickOnce(native);
+    if (!cancelled()) return files;
+    if (files) discardCopies(files);
+    return null;
+  });
 }
 
 async function pickOnce(native: NativePicker | null): Promise<File[] | null> {

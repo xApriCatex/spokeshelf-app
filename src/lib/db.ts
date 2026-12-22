@@ -9,6 +9,7 @@ const SAVE_FAILED = "Couldn't save: there's no room left in this browser. Nothin
 
 let problem = 0;
 export const loadProblem = () => problem;
+export const backupMissing = () => problem;
 export const trackIndexUnreadable = () => false; // browser-only design preview has no folder index
 
 function storage(): Storage | undefined {

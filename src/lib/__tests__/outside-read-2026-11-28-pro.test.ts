@@ -203,3 +203,83 @@ test('a purchase approved while Restore saves a refund ends in "Pro is on", not 
   expect(pro.isPro()).toBe(true);
   await expect(r).resolves.toBe('restored');
 });
+
+const paid = { ...ownedList[0], id: 'sale' };
+const refund = { ...paid, revocationDateIOS: 1 };
+test('43hi: closing the sheet and dismissing an error keep the reason until Restore', async () => {
+  const { pro } = open();
+  await pro.startPro();
+  phone().iap.onPurchase?.({ ...paid, purchaseState: 'pending' });
+  await pro.refresh();
+  pro.clearError();
+  expect(pro._state()).toMatchObject({ status: 'waiting', error: expect.any(String) });
+  await pro.restore();
+  expect(pro._state()).toMatchObject({ status: 'free', error: null });
+});
+
+test('43hm: a late failure and pending event cannot release Restore', async () => {
+  const { pro, kit } = open();
+  let fail!: (e: object) => void;
+  kit.purchaseErrorListener = (fn: typeof fail) => { fail = fn; };
+  await pro.startPro();
+  const sync = held<void>();
+  kit.restorePurchases = () => sync.promise;
+  const r = pro.restore();
+  fail({ code: 'failed' });
+  expect(pro._state()).toMatchObject({ busy: true, error: null });
+  fail({ code: 'pending' });
+  expect(pro._state().busy).toBe(true);
+  sync.release();
+  await r;
+  expect(pro._state().busy).toBe(false);
+});
+
+test('43hm: timeout checks Apple and a late error cannot release the next Buy', async () => {
+  const { pro, kit } = open();
+  let fail!: (e: object) => void;
+  kit.purchaseErrorListener = (fn: typeof fail) => { fail = fn; };
+  await pro.startPro();
+  const ask = jest.fn(async () => []);
+  kit.getAvailablePurchases = ask;
+  await pro.buy();
+  await settle(60001);
+  expect(pro._state().busy).toBe(false);
+  expect(ask).toHaveBeenCalled();
+  await pro.buy();
+  fail({ code: 'failed' });
+  expect(pro._state().busy).toBe(true);
+  await phone().iap.onPurchase?.(paid);
+  expect(pro.isPro()).toBe(true);
+});
+
+test('43hu: a notice beats an empty check immediately and until a matching refund', async () => {
+  const { pro, kit } = open();
+  await pro.startPro();
+  await pro.buy();
+  await pro.refresh();
+  let history: object[] = [];
+  kit.getAvailablePurchases = async (o: { onlyIncludeActiveItemsIOS: boolean }) => o.onlyIncludeActiveItemsIOS ? [] : history;
+  const notice = phone().iap.onPurchase?.(paid);
+  expect(pro.isPro()).toBe(true);
+  await notice;
+  history = [{ ...refund, id: 'old' }];
+  await pro.refresh();
+  expect(pro.isPro()).toBe(true);
+  history = [refund];
+  await pro.refresh();
+  expect(pro.isPro()).toBe(false);
+});
+
+test('43hu: history catches a refund before delivery and synced Restore detects another account', async () => {
+  const { pro, kit } = open();
+  await pro.startPro();
+  kit.getAvailablePurchases = async () => [refund];
+  await phone().iap.onPurchase?.(paid);
+  expect(pro.isPro()).toBe(false);
+  kit.getAvailablePurchases = async () => [];
+  await phone().iap.onPurchase?.({ ...paid, id: 'new' });
+  await pro.refresh();
+  expect(pro.isPro()).toBe(true);
+  await expect(pro.restore()).resolves.toBe('none');
+  expect(pro.isPro()).toBe(false);
+});

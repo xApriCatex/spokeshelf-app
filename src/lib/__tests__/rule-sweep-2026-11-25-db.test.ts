@@ -105,3 +105,19 @@ test('the archive and its bookmark survive a restart and another recording at th
   expect(reopened.missing?.map(t => t.id)).toEqual(['old']);
   expect(reopened.bookmarks).toEqual([mark('m', old.id, 'private')]);
 });
+
+test('43hn and 43hs: repeated damage survives replacement and missing rows count until replaced', () => {
+  const db = open();
+  db.putTracks([track('a', 'A.mp3')]);
+  const raw = fake().raw('spokeshelf.db');
+  for (const broken of ['{', '[']) {
+    raw.prepare('INSERT OR REPLACE INTO bookmark VALUES (?, ?)').run('m', broken);
+    db.loadAll();
+    db.replaceAll({ progress: [], bookmarks: [] });
+    expect(open().backupMissing()).toBe(1);
+    db.putBookmark(mark('m', 'a', 'new'));
+    expect(open().backupMissing()).toBe(0);
+  }
+  expect(raw.prepare("SELECT count(*) AS n FROM unreadable WHERE original IN ('{','[')").get()).toEqual({ n: 2 });
+  raw.close();
+});

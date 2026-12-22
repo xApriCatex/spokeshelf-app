@@ -4,10 +4,11 @@ import { router } from 'expo-router';
 import { View } from 'react-native';
 
 import { attempt } from '@/components/attempt';
-import { notify } from '@/components/confirm';
+import { confirm, notify } from '@/components/confirm';
 import { runImport } from '@/components/books';
 import { Body, Chip, Chips, Group, H2, Muted, Row, Screen } from '@/components/ui';
-import { backupName, makeBackup, restoreBackup } from '@/lib/backup';
+import { backupMissing } from '@/lib/db';
+import { backupCheck, backupName, makeBackup, restoreBackup } from '@/lib/backup';
 import { scan, useScanProgress } from '@/lib/importer';
 import { isPro, usePro } from '@/lib/pro';
 import * as P from '@/lib/player';
@@ -39,7 +40,12 @@ export default function Settings() {
       // The backup carries the place being listened to right now, or nothing: never an old or empty copy (40q, 41f).
       await P.flushPlace();
       // Saving a backup is free (UX review 2026-11-28): a lost place is what rival listeners rate one star.
-      await shareText(makeBackup(getData()), backupName(), 'application/json');
+      const snapshot = getData();
+      const { missing, readable } = backupCheck(snapshot, backupMissing());
+      if (!readable) return notify("Couldn't save the backup", 'There are no places or bookmarks to save.');
+      if (missing && !await confirm('Save a partial backup?',
+        `${plural(missing, 'saved item', 'saved items')} could not be read and will be left out.`, 'Save anyway')) return;
+      await shareText(makeBackup(snapshot), backupName(), 'application/json');
     } catch (e) { notify("Couldn't save the backup", errorWords(e)); }
   };
 
