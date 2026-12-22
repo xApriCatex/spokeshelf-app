@@ -19,6 +19,7 @@ import { bookFolder, coverName, freshen, PRINT_BYTES, printOf, printStart, recon
 import { loadProblem, trackIndexUnreadable } from './db';
 import { applyScan, forgetDeletedParts, getData, libraryUnreadable, savingBlocked, setFlash } from './store';
 import { readTags } from './tags';
+import { errorWords } from './error-words';
 
 // ---- progress the screens can show ("Adding files: 120 of 400") ----
 /** `checked`: the first look at the folder since launch has finished, so a file missing now is really gone. */
@@ -262,7 +263,7 @@ async function scanOnce(fresh: boolean): Promise<ScanOutcome> {
     applyScan(put, r.gone.filter(k => !present.has(k.file)).map(k => k.id));
   } catch (e) {
     console.warn('scan save', e);
-    setProgress({ busy: false, error: e instanceof Error ? e.message : 'Some files could not be added. Try again.' });
+    setProgress({ busy: false, error: errorWords(e, 'Some files could not be added. Try again.') });
     return 'failed';
   }
   if (!toRead.length) { setProgress({ busy: false, error: null }); return 'ok'; }
@@ -296,7 +297,7 @@ async function scanOnce(fresh: boolean): Promise<ScanOutcome> {
     return 'ok';
   } catch (e) {
     console.warn('scan', e);
-    setProgress({ busy: false, error: e instanceof Error ? e.message : 'Some files could not be added. Try again.' });
+    setProgress({ busy: false, error: errorWords(e, 'Some files could not be added. Try again.') });
     return 'failed';
   }
 }
@@ -364,7 +365,7 @@ async function pickOnce(native: NativePicker | null): Promise<File[] | null> {
     return list.length ? list.map(x => new File(x.uri)) : null;
   } catch (e) {
     const err = e as { code?: string; message?: string };
-    if (err?.code === 'ERR_FILE_PICKING_CANCELLED' || /cancel/i.test(err?.message ?? '')) return null;
+    if (err?.code === 'ERR_FILE_PICKING_CANCELLED' || /cancel/i.test(err?.message ?? '')) return null; // raw-ok: read, not shown
     console.warn('picker', e);
     throw new Error(PICKER_FAILED);
   }

@@ -15,6 +15,7 @@ import { skipIcon } from '@/lib/skip-icon';
 import { usePro } from '@/lib/pro';
 import { deleteBookmark, getData, setBookmarkNote, setFlash, skipLengths, useBooks, useData } from '@/lib/store';
 import { F, NUM, S, themed, useC } from '@/theme';
+import { errorWords } from '@/lib/error-words';
 
 // ---- icons: SF Symbols on the iPhone, plain glyphs in the browser preview ----
 const GLYPH: Record<string, string> = {
@@ -103,7 +104,7 @@ async function deleteBook(b: Book) {
   try {
     const outcome = await deleteBookFiles(b);
     setFlash(outcome === 'ok' ? `Deleted ${b.title}` : `Deleted the files of ${b.title}. The library will catch up at the next check.`);
-  } catch (e) { setFlash(`Couldn't delete ${b.title}: ${(e as Error).message}`); }
+  } catch (e) { setFlash(`Couldn't delete ${b.title}: ${errorWords(e)}`); }
 }
 
 /** The Import button: the Files picker, then one line saying what came in. */
@@ -116,7 +117,7 @@ export async function runImport() {
       const shelved = r.scanned === 'ok' ? '' : r.scanned === 'unreadable' ? ' They will show once Spokeshelf can open your library again.' : " They are in Spokeshelf's folder; tap Check the books folder again in Settings to add them.";
       setFlash(`${r.added ? `Added ${plural(r.added, 'file', 'files')}.${shelved}` : ''}${why}`.trim());
     }
-  } catch (e) { setFlash(`Couldn't import: ${(e as Error).message}`); }
+  } catch (e) { setFlash(`Couldn't import: ${errorWords(e)}`); }
 }
 
 // ---- a book row ----

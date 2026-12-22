@@ -19,6 +19,7 @@ import { bookOfPart, bookTime, chapterAt, partAt, progressFor, type Book, type T
 import { covers, shelf } from './paths.native';
 import { maybeAskForRating } from './rate';
 import { onProChange } from './pro';
+import { errorWords } from './error-words';
 import { getBook, getBooks, getData, libraryUnreadable, onChange, ownSpeedOn, placeUnsaved, READ_FAILED, retryUnsaved, saveProgress, SAVE_FAILED, setBookSpeed,
   setCurrent, setDuration, setFinished as storeSetFinished, setFlash, setSetting, skipLengths, speedFor, startAgain as storeStartAgain } from './store';
 
@@ -144,7 +145,7 @@ function save(quiet = false) {
   const at = now.time - book.offsets[book.parts.indexOf(p)];
   lastSaved = Date.now();
   try { saveProgress(book, partId, Math.max(0, at), { quiet }); } catch (e) {
-    if (!quiet) setFlash(e instanceof Error && e.message ? e.message : SAVE_FAILED);
+    if (!quiet) setFlash(errorWords(e, SAVE_FAILED));
   }
 }
 
@@ -219,7 +220,7 @@ function goTo(b: Book, part: Track, at: number) {
     load(b, part, at);
     if (at <= 0.5 && !holdSave) {
       const quiet = !loudSave; loudSave = false;
-      try { saveProgress(b, part.id, 0, { quiet }); } catch (e) { setFlash(e instanceof Error && e.message ? e.message : SAVE_FAILED); }
+      try { saveProgress(b, part.id, 0, { quiet }); } catch (e) { setFlash(errorWords(e, SAVE_FAILED)); }
     }
     if (playing) startPlaying();
   }
@@ -282,7 +283,7 @@ function partEnded(carry = 0) {
     setNow({ sleepAt: null });
     sleepEnd = null;
     wantPlay = false;
-    if (next) { load(b, next, 0); try { saveProgress(b, next.id, 0); } catch (e) { setFlash(e instanceof Error ? e.message : SAVE_FAILED); } }
+    if (next) { load(b, next, 0); try { saveProgress(b, next.id, 0); } catch (e) { setFlash(errorWords(e, SAVE_FAILED)); } }
     return;
   }
   if (next) {
@@ -306,7 +307,7 @@ function partEnded(carry = 0) {
   setNow({ playing: false, time: b.seconds });
   const done = () => getData().progress.filter(p => p.finished).length;
   const before = done();
-  try { saveProgress(b, last.id, last.duration ?? 0, { finished: true }); } catch (e) { setFlash(e instanceof Error ? e.message : SAVE_FAILED); }
+  try { saveProgress(b, last.id, last.duration ?? 0, { finished: true }); } catch (e) { setFlash(errorWords(e, SAVE_FAILED)); }
   holdSave = true; // a background save at the end must not undo "finished"
   if (now.sleepAt === 'chapter') { setNow({ sleepAt: null }); sleepEnd = null; }
   // Apple's own rating prompt, only at the first and fifth book finished (rate.ts), never mid-book.
@@ -627,7 +628,7 @@ export async function startPlayer() {
     else {
       checkSleepClock();
       if (placeUnsaved()) {
-        try { retryUnsaved(); } catch (e) { setFlash(e instanceof Error && e.message ? e.message : SAVE_FAILED); }
+        try { retryUnsaved(); } catch (e) { setFlash(errorWords(e, SAVE_FAILED)); }
         save();
       }
     }

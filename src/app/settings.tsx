@@ -15,6 +15,7 @@ import { pickText, shareText } from '@/lib/share';
 import { needsPro, SKIPS, themeInUse } from '@/lib/model';
 import { getBooks, getData, replaceLibrary, setFlash, setSetting, useData } from '@/lib/store';
 import { THEME_NAMES } from '@/theme';
+import { errorWords } from '@/lib/error-words';
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -39,7 +40,7 @@ export default function Settings() {
       await P.flushPlace();
       // Saving a backup is free (UX review 2026-11-28): a lost place is what rival listeners rate one star.
       await shareText(makeBackup(getData()), backupName(), 'application/json');
-    } catch (e) { notify("Couldn't save the backup", (e as Error).message); }
+    } catch (e) { notify("Couldn't save the backup", errorWords(e)); }
   };
 
   const restore = async () => {
@@ -57,7 +58,7 @@ export default function Settings() {
         r.notFound ? `${plural(r.notFound, "file in the backup isn't", "files in the backup aren't")} on this phone yet; copy the book files over, then restore again.` : '',
       ];
       notify('Restored', parts.filter(Boolean).join(' '));
-    } catch (e) { notify("Couldn't restore", (e as Error).message); }
+    } catch (e) { notify("Couldn't restore", errorWords(e)); }
   };
 
   const rebuild = async () => {
@@ -67,7 +68,7 @@ export default function Settings() {
       else if (outcome === 'unreadable') notify("Couldn't check the library", 'Your saved library could not be read, so nothing was changed. Close Spokeshelf fully and open it again.');
       else notify("Couldn't check the library", "Spokeshelf couldn't look through its books folder. Try again in a moment.");
     }
-    catch (e) { notify("Couldn't check the library", (e as Error).message); }
+    catch (e) { notify("Couldn't check the library", errorWords(e)); }
   };
 
   return (
