@@ -13,7 +13,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { extOf, freeName, kindOf, safeName, whyNot } from './formats';
 import { type Book, sortKey, type Track } from './library';
 import { newId } from './model';
-import { covers, shelf } from './paths.native';
+import { covers, dirUri, shelf } from './paths.native';
 import { placePending, STILL_MOVING } from './player.native';
 import { bookFolder, coverName, freshen, PRINT_BYTES, printOf, printStart, reconcile, replacedRecording, sameRecording, wanted, type Found } from './scan';
 import { loadProblem, trackIndexUnreadable } from './db';

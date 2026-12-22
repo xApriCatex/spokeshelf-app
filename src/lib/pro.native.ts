@@ -327,13 +327,14 @@ async function check(ask: number) {
   if (unsaved()) void persist();
   // Rule 40b: a keychain that couldn't be read at launch is asked again on every check, not only at startup.
   if (keychainFailed || keyUnread) {
+    const hadDecision = latest !== null;
     const cached = await recall();
     if (cached !== undefined && before === answered) {
       keychainFailed = false;
       if (state.error === CHECK_FAILED) set({ error: null }); // rule 43ch: its cause is gone
       // 43gm: a purchase that turns up once the keychain reads unlocks again, even after a "not owned" that could not be
-      // recorded; this check asks Apple next, and a store that cannot be asked keeps the payer unlocked.
-      const late = !!answered && answered === unrecordedNo && !keyUnread && latest?.v !== '0';
+      // recorded, only if there was no readable decision at all. A known stale copy never undoes a refund.
+      const late = !!answered && answered === unrecordedNo && !keyUnread && !hadDecision;
       if (cached === '1' && (!answered || late) && iap && !nativeBroken && state.status !== 'owned') set({ status: 'owned' });
     }
   }
