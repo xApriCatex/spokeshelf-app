@@ -57,6 +57,7 @@ const done = (i: number): Progress => ({ id: `p${i}`, book: `b${i}`, part: `t${i
 
 /** The app as just opened, on the Library, on a phone that holds these settings and this many finished books. */
 async function open(more: Partial<ReturnType<typeof blank>['settings']> = {}, finished = 0) {
+  store.retrySaving();
   await listen(5); // what the test before left half heard is used up, and any trouble with it
   Object.assign(store.getData(), { ...blank(), progress: Array.from({ length: finished }, (_, i) => done(i)), settings: { ...blank().settings, ...more } });
   await render(<Library />);

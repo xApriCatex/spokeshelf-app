@@ -8,6 +8,17 @@ name: The place is kept after a restart
     visible: "Harbour Lights, by Unknown author, .* left.*"
     timeout: 120000
 - assertVisible: "Listening"
+# More than five minutes were listened to: the app may ask for a rating here (Apple's own sheet). Say Not Now, as a
+# person would.
+- extendedWaitUntil:
+    visible: "Not Now"
+    timeout: 6000
+    optional: true
+- runFlow:
+    when:
+      visible: "Not Now"
+    commands:
+      - tapOn: "Not Now"
 - tapOn: "Harbour Lights, by Unknown author.*"
 - extendedWaitUntil:
     visible: "Resume"
