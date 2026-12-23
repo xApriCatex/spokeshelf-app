@@ -1,19 +1,49 @@
 // Library: the books you are listening to first, then new ones, then finished. Search, Import and Settings at the top.
-import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
-import { SectionList, StyleSheet, Text, View } from 'react-native';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AppState, SectionList, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { BookRow, IconButton, runImport, useSt as useBookSt } from '@/components/books';
 import { Body, Button, Field, HEADING_MAX, Muted } from '@/components/ui';
+import { useFileWait } from '@/lib/file-wait';
 import { useScanProgress } from '@/lib/importer';
 import { type Book, byKey, progressByBook, searchBooks, type Shelf, shelfOf } from '@/lib/library';
-import { useBooks, useData } from '@/lib/store';
+import { useNow } from '@/lib/player';
+import { usePro } from '@/lib/pro';
+import { askOnLibrary, noteTrouble } from '@/lib/rate';
+import { getData, setSetting, useBooks, useData, useNotices } from '@/lib/store';
 import { F, S, themed, useC } from '@/theme';
 
 const SHELF_NAMES: Record<Shelf, string> = { listening: 'Listening', new: 'Not started', finished: 'Finished' };
 
+/** Apple's rating prompt (rate.ts), when the Library is on screen, nothing is playing and all is well. */
+function RatingMoment() {
+  const { saveFailed, placeFailed, readFailed, indexUnreadable, problem } = useNotices();
+  const { cacheWarning } = usePro();
+  const { busy, error } = useScanProgress();
+  const { failed, playing } = useNow();
+  const picking = useFileWait();
+  const wrong = saveFailed || placeFailed || readFailed || indexUnreadable || !!problem || !!cacheWarning || !!error || failed;
+  const calm = !wrong && !busy && !playing && !picking;
+  // Also as it is put right: what was listened to before that is no reason to ask now.
+  useEffect(() => { if (!wrong) return; noteTrouble(); return noteTrouble; }, [wrong]);
+  useFocusEffect(useCallback(() => {
+    if (!calm) return;
+    let here = true;
+    const ask = () => void askOnLibrary(getData, used => { try { setSetting('rateAsked', used); return true; } catch { return false; } }, () => here);
+    ask();
+    const sub = AppState.addEventListener('change', s => { if (s === 'active') ask(); });
+    return () => { here = false; sub.remove(); };
+  }, [calm]));
+  return null;
+}
+
 export default function Library() {
+  return <><RatingMoment /><Shelves /></>;
+}
+
+function Shelves() {
   const st = useSt();
   const bst = useBookSt();
   const c = useC();

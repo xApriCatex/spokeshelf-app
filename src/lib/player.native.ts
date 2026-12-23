@@ -17,7 +17,7 @@ import { File } from 'expo-file-system';
 
 import { bookOfPart, bookTime, chapterAt, partAt, progressFor, type Book, type Track } from './library';
 import { covers, shelf } from './paths.native';
-import { maybeAskForRating } from './rate';
+import { noteHeard, noteListened, writeDownAsks } from './rate';
 import { onProChange } from './pro';
 import { AppError, errorWords } from './error-words';
 import { getBook, getBooks, getData, libraryUnreadable, onChange, ownSpeedOn, placeUnsaved, READ_FAILED, retryUnsaved, saveProgress, SAVE_FAILED, setBookSpeed,
@@ -264,6 +264,9 @@ function onStatus(s: AudioStatus) {
   if (s.isLoaded && s.playing !== lastNative.playing && !s.isBuffering && !(s.duration > 0 && s.currentTime >= s.duration - 1)) {
     if (s.playing) { wantPlay = true; holdSave = false; } else if (wantPlay) { wantPlay = false; mark(s.currentTime, false); setNow({ playing: false }); save(); }
   }
+  // Seconds really heard, for the rating prompt (rate.ts): playing on from the last report, never a jump.
+  const step = s.currentTime - lastNative.time;
+  if (s.playing && lastNative.playing && step > 0 && step < 5) noteHeard(step, getData, setSetting);
   mark(s.currentTime, s.playing);
   const time = bookTime(book, partId, s.currentTime);
   if (now.playing !== s.playing || Math.abs(now.time - time) >= 0.5) setNow({ playing: s.playing, time, failed: s.isLoaded ? false : now.failed });
@@ -305,13 +308,10 @@ function partEnded(carry = 0) {
   wantPlay = false;
   const last = list[i];
   setNow({ playing: false, time: b.seconds });
-  const done = () => getData().progress.filter(p => p.finished).length;
-  const before = done();
-  try { saveProgress(b, last.id, last.duration ?? 0, { finished: true }); } catch (e) { setFlash(errorWords(e, SAVE_FAILED)); }
+  writeDownAsks(getData(), setSetting);
+  try { saveProgress(b, last.id, last.duration ?? 0, { finished: true }); noteListened(getData, setSetting); } catch (e) { setFlash(errorWords(e, SAVE_FAILED)); }
   holdSave = true; // a background save at the end must not undo "finished"
   if (now.sleepAt === 'chapter') { setNow({ sleepAt: null }); sleepEnd = null; }
-  // Apple's own rating prompt, only at the first and fifth book finished (rate.ts), never mid-book.
-  void maybeAskForRating(before, done()).catch(() => undefined);
 }
 
 function ensure(): AudioPlayer {
@@ -467,6 +467,7 @@ export function setFinished(b: Book, on: boolean) {
   const loaded = loadedIs(b);
   if (loaded && on) { wantPlay = false; pl?.pause(); setNow({ playing: false }); holdSave = true; }
   if (loaded && !on) { save(); holdSave = true; }
+  if (on) writeDownAsks(getData(), setSetting);
   storeSetFinished(b, on);
 }
 

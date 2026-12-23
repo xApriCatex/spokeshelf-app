@@ -15,6 +15,10 @@ export type Settings = {
   current: string | null;
   /** Pro: a speed remembered for each book, by the id of its first part. */
   bookSpeed: Record<string, number>;
+  /** Five minutes of a book were listened to in this version (rate.ts). Missing until then. */
+  listened?: true;
+  /** How many of the rating prompt's moments are used up (rate.ts). Missing until it is known. */
+  rateAsked?: number;
 };
 
 export const SKIPS = [5, 10, 15, 30, 45, 60, 90] as const;
@@ -84,6 +88,8 @@ export function cleanSettings(raw: Record<string, unknown>): Settings {
   if (str(raw.current)) s.current = raw.current;
   const bs = raw.bookSpeed;
   if (bs && typeof bs === 'object' && !Array.isArray(bs)) for (const [k, v] of Object.entries(bs)) if (okSpeed(v)) s.bookSpeed[k] = v;
+  if (raw.listened === true) s.listened = true;
+  if (Number.isInteger(raw.rateAsked) && (raw.rateAsked as number) >= 0) s.rateAsked = raw.rateAsked as number;
   return s;
 }
 
