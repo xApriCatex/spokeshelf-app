@@ -24,8 +24,8 @@ let heard = 0;
 /** Something went wrong in this run of the app and no book has played well since. */
 let trouble = false;
 
-/** Call before a book is marked finished, by itself or by hand: how many asks the older version used up is worked out
- *  from the books finished until then, so it is written down before that number moves. */
+/** Call when the Library is first on screen: how many asks the older version used up is worked out from the books
+ *  finished until then, so it is written down before that number moves (a book ticked off, started again or deleted). */
 export function writeDownAsks(d: Data, save: Save): void {
   if (d.settings.rateAsked !== undefined) return;
   try { save('rateAsked', used(d)); } catch { /* a full phone: tried again the next time */ }
@@ -36,13 +36,7 @@ export function noteHeard(seconds: number, get: () => Data, save: Save): void {
   heard += seconds;
   if (heard < LISTENED) return;
   heard = 0; // a phone too full to keep it is tried again after another five minutes, not twice a second
-  noteListened(get, save);
-}
-
-/** Call when a book was listened to: five minutes of it, or a short one to its end. */
-export function noteListened(get: () => Data, save: Save): void {
   trouble = false;
-  writeDownAsks(get(), save);
   if (get().settings.listened) return;
   try { save('listened', true); } catch { /* as above */ }
 }

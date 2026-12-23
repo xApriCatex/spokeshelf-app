@@ -7,7 +7,7 @@ import { AppState } from 'react-native';
 import Library from '../../app/(tabs)/index';
 import type { Progress } from '../library';
 import { blank } from '../model';
-import { noteHeard, noteListened, writeDownAsks } from '../rate';
+import { noteHeard } from '../rate';
 import * as store from '../store';
 
 jest.setTimeout(20_000); // the first test draws the whole screen for the first time: over 5 s on a busy PC
@@ -123,8 +123,8 @@ test('never while a book is playing; it comes when it is paused', async () => {
 
 test('someone the older version asked at the first finished book is asked again only at the fifth', async () => {
   await open({}, 1);
-  await listen(5);
   expect(used()).toBe(1);
+  await listen(5);
   await comeBack();
   await later(5000);
   expect(mockAsked.n).toBe(0);
@@ -135,9 +135,18 @@ test('someone the older version asked at the first finished book is asked again 
   expect(used()).toBe(2);
 });
 
+test('asked by the older version, then that book started again or marked not finished: still not asked again', async () => {
+  await open({}, 1);
+  await act(async () => { store.getData().progress.pop(); });
+  await listen(5);
+  await comeBack();
+  await later(5000);
+  expect(mockAsked.n).toBe(0);
+});
+
 test('books ticked off by hand before any listening do not use the first ask up', async () => {
   await open();
-  await act(async () => { writeDownAsks(store.getData(), store.setSetting); store.getData().progress.push(done(1)); });
+  await act(async () => { store.getData().progress.push(done(1)); });
   await listen(5);
   await comeBack();
   await later(5000);
@@ -194,7 +203,7 @@ test('a phone too full to keep the mark: nothing is asked', async () => {
 test('while files are being read in it waits', async () => {
   await open({ rateAsked: 0 });
   await say({ busy: true });
-  await act(async () => { noteListened(store.getData, store.setSetting); });
+  await listen(5);
   await comeBack();
   await later(5000);
   expect(mockAsked.n).toBe(0);

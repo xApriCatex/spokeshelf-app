@@ -17,7 +17,7 @@ import { File } from 'expo-file-system';
 
 import { bookOfPart, bookTime, chapterAt, partAt, progressFor, type Book, type Track } from './library';
 import { covers, shelf } from './paths.native';
-import { noteHeard, noteListened, writeDownAsks } from './rate';
+import { noteHeard } from './rate';
 import { onProChange } from './pro';
 import { AppError, errorWords } from './error-words';
 import { getBook, getBooks, getData, libraryUnreadable, onChange, ownSpeedOn, placeUnsaved, READ_FAILED, retryUnsaved, saveProgress, SAVE_FAILED, setBookSpeed,
@@ -308,8 +308,7 @@ function partEnded(carry = 0) {
   wantPlay = false;
   const last = list[i];
   setNow({ playing: false, time: b.seconds });
-  writeDownAsks(getData(), setSetting);
-  try { saveProgress(b, last.id, last.duration ?? 0, { finished: true }); noteListened(getData, setSetting); } catch (e) { setFlash(errorWords(e, SAVE_FAILED)); }
+  try { saveProgress(b, last.id, last.duration ?? 0, { finished: true }); } catch (e) { setFlash(errorWords(e, SAVE_FAILED)); }
   holdSave = true; // a background save at the end must not undo "finished"
   if (now.sleepAt === 'chapter') { setNow({ sleepAt: null }); sleepEnd = null; }
 }
@@ -467,7 +466,6 @@ export function setFinished(b: Book, on: boolean) {
   const loaded = loadedIs(b);
   if (loaded && on) { wantPlay = false; pl?.pause(); setNow({ playing: false }); holdSave = true; }
   if (loaded && !on) { save(); holdSave = true; }
-  if (on) writeDownAsks(getData(), setSetting);
   storeSetFinished(b, on);
 }
 

@@ -11,7 +11,7 @@ import { useScanProgress } from '@/lib/importer';
 import { type Book, byKey, progressByBook, searchBooks, type Shelf, shelfOf } from '@/lib/library';
 import { useNow } from '@/lib/player';
 import { usePro } from '@/lib/pro';
-import { askOnLibrary, noteTrouble } from '@/lib/rate';
+import { askOnLibrary, noteTrouble, writeDownAsks } from '@/lib/rate';
 import { getData, setSetting, useBooks, useData, useNotices } from '@/lib/store';
 import { F, S, themed, useC } from '@/theme';
 
@@ -30,6 +30,7 @@ function RatingMoment() {
   useEffect(() => { if (!wrong) return; noteTrouble(); return noteTrouble; }, [wrong]);
   useFocusEffect(useCallback(() => {
     if (!calm) return;
+    writeDownAsks(getData(), setSetting);
     let here = true;
     const ask = () => void askOnLibrary(getData, used => { try { setSetting('rateAsked', used); return true; } catch { return false; } }, () => here);
     ask();

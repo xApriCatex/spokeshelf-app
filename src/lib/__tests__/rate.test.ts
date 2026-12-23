@@ -50,7 +50,7 @@ test('five minutes heard are written down, also across a pause; less is not', as
   hear(200, 299);
   expect(saved().listened).toBeUndefined();
   hear(299, 302);
-  expect(saved()).toMatchObject({ listened: true, rateAsked: 0 });
+  expect(saved().listened).toBe(true);
 });
 
 test('jumps are not listening: skipping through a book writes nothing down', async () => {
@@ -60,18 +60,14 @@ test('jumps are not listening: skipping through a book writes nothing down', asy
   expect(saved().listened).toBeUndefined();
 });
 
-test('a short book heard to its end counts; the older version\'s asks are written down from the books before it', async () => {
-  const { S } = await playing(60);
-  hear(0, 59);
-  player().emit({ playing: false, currentTime: 60, didJustFinish: true });
+test('a book skipped to its last seconds, or ticked off by hand, was not listened to', async () => {
+  const { S, P, b } = await playing(3600);
+  P.skipBy(3590);
+  await flush();
+  hear(3590, 3599.5);
+  player().emit({ playing: false, currentTime: 3600, didJustFinish: true });
   expect(S.getData().progress[0].finished).toBe(true);
-  expect(saved()).toMatchObject({ listened: true, rateAsked: 0 });
-});
-
-test('a book ticked off by hand is not listening, and does not look like an ask the older version made', async () => {
-  const { P, b } = await playing(3600);
   P.setFinished(b, true);
-  expect(saved()).toEqual(expect.objectContaining({ rateAsked: 0 }));
   expect(saved().listened).toBeUndefined();
 });
 
