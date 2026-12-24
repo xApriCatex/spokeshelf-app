@@ -21,6 +21,7 @@ jest.mock('../tags', () => ({ readTags: async (h: { __bytes?: Uint8Array }, name
 import { appGoes, DOCS, phone, putFile, putOutside, releaseWrites, resetPhone, ROOT } from '../../../test-support/native-fakes';
 import { isStoryBook, onlyStory, STORY } from '../story';
 
+jest.setTimeout(20_000); // the first test loads the whole app for the first time: over 5 s on a busy PC
 const STORY_BYTES = new Uint8Array(readFileSync(join(__dirname, '../../../assets/story/the-open-window.m4a')));
 const IN_APP = `${ROOT}/Spokeshelf.app/the-open-window.m4a`;
 const files = () => [...phone().files.keys()].filter(f => f.startsWith(`${DOCS}/`)).map(f => f.slice(DOCS.length + 1));

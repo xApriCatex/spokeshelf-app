@@ -7,6 +7,7 @@ import { PRINT_BYTES, printOf, printStart } from '../scan';
 import { isStoryBook, onlyStory, STORY } from '../story';
 import { memoryHandle, readTags } from '../tags';
 
+jest.setTimeout(20_000); // as in first-book.test.ts
 const bytes = new Uint8Array(readFileSync(join(__dirname, '../../../assets/story/the-open-window.m4a')));
 const row = (more: Partial<Track>): Track => ({ id: 'a', file: 'a.m4a', size: 1, title: 'A', artist: null, albumArtist: null, album: null, trackNo: null,
   discNo: null, year: null, genre: null, duration: 60, art: null, playable: true, addedAt: 1, ...more });
