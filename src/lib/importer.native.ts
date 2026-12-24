@@ -157,6 +157,12 @@ async function emptyInbox(): Promise<number> {
 
 /** How a scan went: done, couldn't look in the folder, or refused because the saved library couldn't be read. */
 export type ScanOutcome = 'ok' | 'failed' | 'unreadable';
+/**
+ * How putting files in the folder ended. 'later': the look was only cut short, by leaving the app or by a folder that went on
+ * changing, and the next one comes by itself (watchFolder). 'failed': the folder or the library refused, and nothing comes
+ * by itself that would go any better.
+ */
+export type Settled = ScanOutcome | 'later';
 
 let running: Promise<ScanOutcome> | null = null;
 let again = false;
@@ -193,12 +199,14 @@ export function scan(fresh = false): Promise<ScanOutcome> {
  * running: a first import then said to go and look in Settings, though the book was coming. So it looks again until the
  * folder has kept still for one whole scan.
  */
-async function scanSettled(): Promise<ScanOutcome> {
+async function scanSettled(): Promise<Settled> {
   for (let tries = 1; ; tries++) {
     const version = folderVersion;
     const outcome = await scan();
-    // Left the app: coming back scans by itself. Nothing changed: the folder really couldn't be read.
-    if (outcome !== 'failed' || !foreground || folderVersion === version || tries >= 20) return outcome;
+    if (outcome !== 'failed') return outcome;
+    if (!foreground) return 'later'; // left the app: coming back scans by itself
+    if (folderVersion === version) return 'failed'; // nothing changed: the folder or the library really refused
+    if (tries >= 20) return 'later';
     await new Promise(r => setTimeout(r, 250));
   }
 }
@@ -340,8 +348,14 @@ export function tidyCovers() {
   } catch (e) { console.warn('tidy covers', e); }
 }
 
-const AUDIO_TYPES = ['public.audio', 'public.mp3', 'public.mpeg-4-audio', 'com.apple.m4a-audio', 'com.apple.protected-mpeg-4-audio',
-  'com.audible.aa-audiobook', 'org.xiph.flac', 'com.microsoft.waveform-audio', 'public.aiff-audio'];
+/**
+ * What the Files picker lets people choose, as MIME types: the only names Expo's iOS side reads (FilePickingUtils.swift).
+ * "audio/*" becomes Apple's own "any audio", which takes in every kind Spokeshelf plays (.m4b has a type of its own, under it)
+ * but .mp4, which counts as a film there and so is named too. The robot run asks iOS itself about every kind in PLAYABLE
+ * (e2e/picker_types.swift). Until 1.1.1 this held Apple's type names ("public.audio"): read as MIME types iOS knows none of
+ * them and makes up types no real file has, which leaves every audiobook in the picker greyed out.
+ */
+export const PICK_TYPES = ['audio/*', 'video/mp4'];
 
 /**
  * The Files app picker. Picked files are copied into Spokeshelf's own folder (the original stays where it was), then
@@ -364,9 +378,12 @@ export async function importFromFiles(): Promise<Imported> {
   return run;
 }
 
-/** `books`: the books on the shelf now that these files are in, by key (empty while the shelf couldn't take them yet). */
-export type Imported = { added: number; skipped: string[]; scanned: ScanOutcome; books: string[] };
-const nothingAdded = (): Imported => ({ added: 0, skipped: [], scanned: 'ok', books: [] });
+/**
+ * `books`: the books on the shelf now that these files are in, by key (empty while the shelf couldn't take them yet).
+ * `cantPlay`: files taken in though the iPhone can't play their kind, each with the reason.
+ */
+export type Imported = { added: number; skipped: string[]; cantPlay: string[]; scanned: Settled; books: string[] };
+const nothingAdded = (): Imported => ({ added: 0, skipped: [], cantPlay: [], scanned: 'ok', books: [] });
 
 export const PICKER_FAILED = "The Files app couldn't open just now. Nothing was imported. Try again in a moment.";
 type NativePicker = { pickFileAsync?: (o: object) => Promise<{ uri: string } | { uri: string }[]> };
@@ -395,11 +412,11 @@ export async function pickAudio(native: NativePicker | null = requireOptionalNat
 
 async function pickOnce(native: NativePicker | null): Promise<File[] | null> {
   if (!native?.pickFileAsync) {
-    const r = await File.pickFileAsync({ multipleFiles: true, mimeTypes: AUDIO_TYPES });
+    const r = await File.pickFileAsync({ multipleFiles: true, mimeTypes: PICK_TYPES });
     return r.canceled || !r.result ? null : (Array.isArray(r.result) ? r.result : [r.result]);
   }
   try {
-    const r = await native.pickFileAsync({ multipleFiles: true, mimeTypes: AUDIO_TYPES });
+    const r = await native.pickFileAsync({ multipleFiles: true, mimeTypes: PICK_TYPES });
     const list = Array.isArray(r) ? r : r ? [r] : [];
     return list.length ? list.map(x => new File(x.uri)) : null;
   } catch (e) {
@@ -452,12 +469,12 @@ async function copyIn(result: File[], cancelled = () => false, finish = () => {}
   }
   const incoming = new Directory(staging, newId());
   const rootNames = shelf().list().map(i => i.name);
-  const skipped: string[] = [];
+  const skipped: string[] = [], cantPlay: string[] = [];
   // Copy-protected files are refused before copying: no app but Audible or Apple Music can ever play them (6, 9).
   const audio = result.filter(f => {
     const k = kindOf(f.name);
     if (k === 'playable' || k === 'unplayable') return true;
-    skipped.push(k === 'protected' ? `${f.name}: ${whyNot(f.name)}` : `${f.name}: not an audio file`);
+    skipped.push(k === 'protected' ? `${f.name}: ${whyNot(f.name)}` : `${f.name}: not a kind of file Spokeshelf plays`);
     return false;
   });
   // Each book gets a folder of its own; a file that is a whole book on its own stays loose in the top folder.
@@ -497,6 +514,7 @@ async function copyIn(result: File[], cancelled = () => false, finish = () => {}
         const dest = folder ? new Directory(shelf(), folder) : shelf();
         if (folder) dest.create({ intermediates: true, idempotent: true });
         await part.move(new File(dest, name)); added++;
+        if (kindOf(name) === 'unplayable') cantPlay.push(`${name}: ${whyNot(name)}`);
         keys.add(bookKeyOf((folder ? `${folder}/${name}` : name).normalize('NFC')));
       } catch (e) {
         console.warn('import move', e);
@@ -507,18 +525,35 @@ async function copyIn(result: File[], cancelled = () => false, finish = () => {}
     try { incoming.delete(); } catch { /* cleared at the next import */ }
   }
   const scanned = added ? await scanSettled() : 'ok';
-  return { added, skipped, scanned, books: [...keys].filter(k => getBook(k)) };
+  return { added, skipped, cantPlay, scanned, books: [...keys].filter(k => getBook(k)) };
 }
 
 // ---- the short story that comes with the app (story.ts) ----
 export const STORY_FAILED = "The story couldn't be put on your shelf. The phone may be full. Try again in a moment.";
 export const STORY_COMING = "The story is in Spokeshelf's folder and will be on your shelf in a moment.";
+export const STORY_WAITING = "The story is copied, but your library couldn't take it in just now. The phone may be full. Tap Hear a short story to try again.";
 const STORY_MS = 20_000;
 let storyRun: Promise<string> | null = null;
 
 /** Puts the story in the books folder, once, and returns its book's key. Throws in plain words if it can't. */
 export function addStory(): Promise<string> {
   return storyRun ??= putStory().finally(() => { storyRun = null; });
+}
+
+/**
+ * True when the story already lies in the books folder, under whatever name, also when the library couldn't take it in (a full
+ * phone). A file of exactly its size that can't be read just now counts too: better none than a second copy.
+ */
+async function storyInFolder(): Promise<boolean> {
+  for (const { found, file } of listAll(shelf())) {
+    if (found.size !== STORY.size) continue;
+    let handle: ReturnType<File['open']> | null = null;
+    let print: string | null = null;
+    try { handle = file.open(); print = await printFrom(handle, found.size); }
+    catch (e) { console.warn('story check', e); } finally { try { handle?.close(); } catch { /* already closed */ } }
+    if (print === null || print === STORY.print) return true;
+  }
+  return false;
 }
 
 async function putStory(): Promise<string> {
@@ -531,6 +566,7 @@ async function putStory(): Promise<string> {
   const run = importing.then(() => limited(async gaveUp => {
     const incoming = new Directory(shelf(), '.incoming', newId());
     try {
+      if (await storyInFolder()) return true;
       const source = new File(await storyFile());
       incoming.create({ intermediates: true, idempotent: true });
       const part = new File(incoming, STORY.file);
@@ -548,9 +584,9 @@ async function putStory(): Promise<string> {
   }, false, STORY_MS));
   importing = run.catch(() => undefined);
   const copied = await run;
-  if (copied) await scanSettled();
+  const looked = copied ? await scanSettled() : null;
   const key = shelved();
-  if (!key) throw new AppError(copied ? STORY_COMING : STORY_FAILED);
+  if (!key) throw new AppError(!copied ? STORY_FAILED : looked === 'later' ? STORY_COMING : STORY_WAITING);
   return key;
 }
 
@@ -585,7 +621,7 @@ const isFileOf = (f: File, t: Track) => f.exists && (f.size ?? -1) === t.size &&
  * file is checked again right before it goes, so a book swapped in at the same path is never deleted in its place.
  * Throws in plain words if anything changed (nothing deleted) or a file couldn't be deleted.
  */
-export async function deleteBookFiles(b: Book): Promise<ScanOutcome> {
+export async function deleteBookFiles(b: Book): Promise<Settled> {
   const version = folderVersion;
   const check = () => {
     if (!foreground || version !== folderVersion) throw new AppError(CANT_CHECK);

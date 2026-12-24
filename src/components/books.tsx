@@ -108,26 +108,33 @@ async function deleteBook(b: Book) {
   } catch (e) { noteTrouble(); setFlash(`Couldn't delete ${b.title}: ${errorWords(e)}`); }
 }
 
-/** Files that weren't taken in, each with its reason: at most four are named. */
+/** Files that weren't taken in or can't be played, each with its reason: at most four are named. */
 const notTaken = (skipped: readonly string[]) =>
   [...skipped.slice(0, 4).map(x => (/[.!?]$/.test(x) ? x : `${x}.`)), ...(skipped.length > 4 ? [`And ${skipped.length - 4} more.`] : [])].join('\n\n');
 
 /**
  * The Import button: the Files picker, then what came in. One book opens at its own page, where Play is, unless the
- * listener has gone on to another screen (`inFront`). A refused file says why in a message that stays until it is read.
+ * listener has gone on to another screen (`inFront`). A file that was refused or can't be played says why in a message that
+ * stays until it is read, and so does a book that is copied but could not go on the shelf, with the way to try again.
  */
 export async function runImport(inFront: () => boolean = () => false) {
   try {
     const r = await importFromFiles();
-    if (r.added) {
+    // Copied is not the same as on the shelf (43s): "in a moment" is said only when another look is really coming.
+    const stuck = r.added > 0 && r.scanned === 'failed';
+    if (r.added && !stuck) {
       const got = r.scanned === 'ok' ? r.books.map(k => getBook(k)).filter(b => b !== undefined) : [];
-      // Copied is not the same as on the shelf: say so when the library couldn't take them in yet (43s).
       const later = r.scanned === 'unreadable' ? ' They will show once Spokeshelf can open your library again.'
-        : r.scanned === 'failed' ? " They will show in a moment. If they don't, tap Check the books folder again in Settings." : '';
+        : r.scanned === 'later' ? " They will show in a moment. If they don't, tap Check the books folder again in Settings." : '';
       setFlash(got.length === 1 ? `Added ${got[0].title}.` : got.length ? `Added ${got.length} books.` : `Added ${plural(r.added, 'file', 'files')}.${later}`);
-      if (got.length === 1 && !r.skipped.length && inFront()) router.push({ pathname: '/book/[key]', params: { key: got[0].key } });
+      if (got.length === 1 && !r.skipped.length && !r.cantPlay.length && inFront()) router.push({ pathname: '/book/[key]', params: { key: got[0].key } });
     }
-    if (r.skipped.length) failed(r.added ? `${plural(r.skipped.length, "file wasn't", "files weren't")} added` : 'Nothing was added', notTaken(r.skipped));
+    const wrong = [...r.skipped, ...r.cantPlay];
+    if (stuck || wrong.length) failed(
+      stuck ? 'Not on your shelf yet' : !r.added ? 'Nothing was added' : r.skipped.length ? `${plural(r.skipped.length, "file wasn't", "files weren't")} added`
+        : `${plural(r.cantPlay.length, 'file', 'files')} can't be played`,
+      [...(stuck ? [`${plural(r.added, 'file is', 'files are')} copied into Spokeshelf's folder, but your library couldn't take ${r.added === 1 ? 'it' : 'them all'} in. To try again, open Settings and tap Check the books folder again.`] : []),
+        ...(wrong.length ? [notTaken(wrong)] : [])].join('\n\n'));
   } catch (e) { failed("Couldn't import", errorWords(e)); }
 }
 

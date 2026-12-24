@@ -1,17 +1,19 @@
 // Apple's own "enjoying Spokeshelf?" rating prompt, asked only once the app has done its job: when someone has just
 // stopped a book of their own after five minutes or more of really listening, and again once five books are finished.
-// Never on opening the app, never while a book plays, never while something is wrong or has just gone wrong, never in
-// Spokeshelf's own words. iOS itself shows it at most 3 times a year and may show nothing.
+// Never on opening the app, never while a book plays, never on top of a menu or a question, never while something is wrong
+// or has just gone wrong, never in Spokeshelf's own words. iOS itself shows it at most 3 times a year and may show nothing.
 // Why not at the first finished book (43fx; until 1.1.1 it was): a book takes ten hours, and most end with the phone
 // locked, where a prompt is lost.
 //
 // The moment passes. It is kept in memory only, and is gone once the app is left with nothing playing, two minutes after
 // the last word was heard, when anything goes wrong, and when it has been used. The next five minutes earn a new one. So
 // it can never come up hours later, in the middle of something else.
+import { useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 import * as StoreReview from 'expo-store-review';
 
 import type { Data, Settings } from './model';
+import { isStory } from './story';
 
 /** Seconds of a book heard before it counts as listened to (jumps and skips are not heard). */
 export const LISTENED = 300;
@@ -23,7 +25,11 @@ export const MOMENT_MS = 120_000;
 const OLD_ASK_AT = [1, 5];
 
 type Save = (key: 'rateAsked', value: Settings['rateAsked']) => void;
-const finished = (d: Data) => d.progress.filter(p => p.finished).length;
+/** Books of their own finished. The story that comes with the app is not one of them, just as it is not in noteHeard. */
+const finished = (d: Data) => {
+  const story = new Set([...d.tracks, ...(d.missing ?? [])].filter(isStory).map(t => t.id));
+  return d.progress.filter(p => p.finished && !story.has(p.part)).length;
+};
 const used = (d: Data) => d.settings.rateAsked ?? OLD_ASK_AT.filter(n => finished(d) >= n).length;
 
 let heard = 0;
@@ -55,12 +61,26 @@ export const noteTrouble = drop;
 /** Call when the app has left the screen with nothing playing: whoever was about to be asked has gone. */
 export const noteLeft = drop;
 
-/** Call when a menu or a question opens: an ask waiting to settle would land on top of it. The moment itself stays. */
-export function noteBusy(): void { turn++; }
+/** Menus and questions on the screen right now. */
+let open = 0;
+const watchers = new Set<() => void>();
+const count = (by: 1 | -1) => { open += by; turn++; watchers.forEach(w => w()); };
+/**
+ * Call when a menu or a question opens; call what it returns once that is closed. Nothing is asked on top of it, however
+ * long it stands there, and an ask already waiting is dropped. The moment itself stays, for when it is closed.
+ */
+export function noteOpen(): () => void {
+  count(1);
+  let closed = false;
+  return () => { if (!closed) { closed = true; count(-1); } };
+}
+const watch = (w: () => void) => { watchers.add(w); return () => { watchers.delete(w); }; };
+/** True while a menu or a question is on the screen. */
+export const useOpenQuestion = (): boolean => useSyncExternalStore(watch, () => open > 0, () => open > 0);
 
 /** How many asks will be used up by asking now; 0 when none is due. */
 function due(d: Data): number {
-  if (heard < LISTENED || passed()) return 0;
+  if (open || heard < LISTENED || passed()) return 0;
   const n = finished(d) >= FINISHED ? 2 : 1;
   return n > used(d) ? n : 0;
 }

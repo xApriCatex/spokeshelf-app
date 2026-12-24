@@ -11,6 +11,7 @@ import { BUY_FAILED, CHECK_FAILED, NO_STORE, type ProState, type RestoreResult, 
 import { limited } from './limited';
 import { readSecret, writeSecret } from './secret';
 import { purchaseWords } from './error-words';
+import { noteTrouble } from './rate';
 
 export { FREE_FOREVER, NEEDS_PRO, PRO_FEATURES, type ProState, type RestoreResult, SKU } from './pro-common';
 
@@ -384,6 +385,11 @@ let openBuys = 0;
 let crossed = false;
 let gaveUp = false;
 export const BUY_MS = 60_000;
+/** A purchase that didn't go through (the person's own Cancel is not a failure): nobody is asked for a rating on the back of it (41r). */
+function buyFailed(error: string | null) {
+  noteTrouble();
+  set({ busy: false, error });
+}
 let buyTimer: ReturnType<typeof setTimeout> | null = null;
 function armBuyTimer() {
   if (buyTimer) clearTimeout(buyTimer);
@@ -392,7 +398,7 @@ function armBuyTimer() {
     if (run !== buyRun || !state.busy || restoring || AppState.currentState !== 'active') return;
     buyRun++;
     gaveUp = true;
-    set({ busy: false });
+    buyFailed(null);
     void refresh();
   }, BUY_MS);
   (buyTimer as { unref?: () => void }).unref?.();
@@ -425,7 +431,8 @@ function listen(kit: typeof IAP): boolean {
     kit.purchaseErrorListener(e => {
       if (isPending(e.code)) return waiting();
       if (isPro() || crossed || restoring || !state.busy) return;
-      set({ busy: false, error: e.code === kit.ErrorCode.UserCancelled ? null : purchaseWords(e, NO_STORE, BUY_FAILED) });
+      if (e.code === kit.ErrorCode.UserCancelled) set({ busy: false, error: null });
+      else buyFailed(purchaseWords(e, NO_STORE, BUY_FAILED));
     });
   } catch {
     try {
@@ -512,7 +519,7 @@ export async function buy() {
   set({ busy: true, error: null });
   armBuyTimer();
   if (!(await connect()) || !iap) {
-    if (run === buyRun && state.busy) set({ busy: false, error: iap && !nativeBroken ? NO_STORE : STORE_MISSING });
+    if (run === buyRun && state.busy) buyFailed(iap && !nativeBroken ? NO_STORE : STORE_MISSING);
     return;
   }
   if (run !== buyRun || !state.busy) return;
@@ -526,7 +533,8 @@ export async function buy() {
     if (isPending(err?.code)) return waiting();
     gaveUp = true; // a duplicate listener error may still arrive after this rejection
     if (!isPro() && run === buyRun && state.busy) {
-      set({ busy: false, error: err?.code === iap.ErrorCode.UserCancelled ? null : purchaseWords(err, NO_STORE, BUY_FAILED) });
+      if (err?.code === iap.ErrorCode.UserCancelled) set({ busy: false, error: null });
+      else buyFailed(purchaseWords(err, NO_STORE, BUY_FAILED));
     }
   } finally { openBuys--; }
 }

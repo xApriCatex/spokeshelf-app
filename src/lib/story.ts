@@ -17,7 +17,7 @@ export const STORY = {
   print: '8fee7c42dc0a64b4cn4',
 } as const;
 
-const isStory = (t: Pick<Track, 'size' | 'print'>) => t.size === STORY.size && t.print === STORY.print;
+export const isStory = (t: Pick<Track, 'size' | 'print'>) => t.size === STORY.size && t.print === STORY.print;
 export const isStoryBook = (b: Pick<Book, 'parts'>) => b.parts.length === 1 && isStory(b.parts[0]);
 /** True while nobody has brought in a book of their own: the shelf holds the story and nothing else. */
 export const onlyStory = (bs: readonly Book[]) => bs.length > 0 && bs.every(isStoryBook);
