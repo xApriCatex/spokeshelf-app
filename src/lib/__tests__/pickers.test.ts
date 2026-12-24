@@ -57,7 +57,7 @@ test('the robot run can read the lists from the code, one line each', () => {
   expect(list('src/lib/formats.ts', 'PLAYABLE')).toEqual([...PLAYABLE]);
   expect(list('src/lib/formats.ts', 'UNPLAYABLE')).toEqual([...UNPLAYABLE]);
   expect(list('src/lib/formats.ts', 'PROTECTED')).toEqual([...PROTECTED]);
-  expect(read('e2e/run.sh')).toMatch(/picker_types\.swift[\s\S]*PLAYABLE[\s\S]*PICK_TYPES/);
+  expect(read('e2e/run.sh')).toMatch(/picker_types\.swift[\s\S]*PICK_TYPES[\s\S]*PLAYABLE/);
 });
 
 test('the audiobook the robot chooses there is a real one: title, author and three chapters inside an .m4b', async () => {
