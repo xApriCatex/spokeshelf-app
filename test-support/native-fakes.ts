@@ -36,6 +36,8 @@ export type Phone = {
   /** File writes whose path contains this text wait until released (a slow disk); release with releaseWrites(). */
   holdWrites: string | null;
   heldWrites: (() => void)[];
+  /** Who watches which folder, and the report about to go out (as the phone does it: see `touched`). */
+  watchers: Map<string, Set<() => void>>; report: ReturnType<typeof setTimeout> | null;
 };
 
 const G = globalThis as unknown as { __spokeshelfPhone?: Phone };
@@ -49,6 +51,7 @@ function fresh(): Phone {
     keychain: new Map(), keychainReadFail: false, keychainWriteFail: false, keychainStallMs: 0, keychainWriteTries: 0,
     iap: { online: true, owned: false, price: '£2.99', fetches: 0, stallMs: 0, revoked: false, onPurchase: null },
     players: [], pro: false, picked: null, appState: [], failWrites: null, failReads: null, failOpens: null, holdWrites: null, heldWrites: [],
+    watchers: new Map(), report: null,
   };
 }
 export const phone = (): Phone => (G.__spokeshelfPhone ??= fresh());
@@ -66,6 +69,17 @@ function join(parts: unknown[]): string {
 const parentOf = (u: string) => u.slice(0, u.lastIndexOf('/'));
 const nameOf = (u: string) => u.slice(u.lastIndexOf('/') + 1);
 const enc = (s: string) => new TextEncoder().encode(s);
+/**
+ * Something was added to, taken from or renamed in a folder: whoever watches that very folder hears of it a tenth of a
+ * second after the last change, the app's own changes included, and nothing about folders inside it
+ * (expo-file-system/ios/FileSystemWatcher.swift: a DispatchSource on the folder, debounced by 100 ms).
+ */
+function touched(uri: string) {
+  const ph = phone(), dir = parentOf(uri);
+  if (!ph.watchers.get(dir)?.size) return;
+  if (ph.report) clearTimeout(ph.report);
+  ph.report = setTimeout(() => { ph.report = null; ph.watchers.get(dir)?.forEach(fn => fn()); }, 100);
+}
 
 export class FakeDirectory {
   uri: string;
@@ -73,12 +87,13 @@ export class FakeDirectory {
   get name() { return nameOf(this.uri); }
   get exists() { return phone().dirs.has(this.uri); }
   get parentDirectory() { return new FakeDirectory(parentOf(this.uri)); }
-  create() { for (let u = this.uri; u.startsWith(ROOT); u = parentOf(u)) phone().dirs.add(u); }
+  create() { for (let u = this.uri; u.startsWith(ROOT); u = parentOf(u)) if (!phone().dirs.has(u)) { phone().dirs.add(u); touched(u); } }
   delete() {
     const p = phone();
     if (!p.dirs.has(this.uri)) throw new Error('no such folder');
     for (const d of [...p.dirs]) if (d === this.uri || d.startsWith(`${this.uri}/`)) p.dirs.delete(d);
     for (const f of [...p.files.keys()]) if (f.startsWith(`${this.uri}/`)) p.files.delete(f);
+    touched(this.uri);
   }
   list(): (FakeFile | FakeDirectory)[] {
     const p = phone();
@@ -88,7 +103,11 @@ export class FakeDirectory {
     for (const f of p.files.keys()) if (parentOf(f) === this.uri) out.push(new FakeFile(f));
     return out;
   }
-  watch() { return { remove() {} }; }
+  watch(fn: () => void) {
+    const all = phone().watchers, mine = all.get(this.uri) ?? new Set<() => void>();
+    all.set(this.uri, mine.add(fn));
+    return { remove: () => { mine.delete(fn); } };
+  }
 }
 
 export class FakeFile {
@@ -107,7 +126,7 @@ export class FakeFile {
     if (ph.holdWrites !== null && this.uri.includes(ph.holdWrites)) await new Promise<void>(r => ph.heldWrites.push(r));
     phone().files.set(this.uri, { bytes: typeof data === 'string' ? enc(data) : data, mtime: ++phone().clock });
   }
-  delete() { if (!phone().files.delete(this.uri)) throw new Error('no such file'); }
+  delete() { if (!phone().files.delete(this.uri)) throw new Error('no such file'); touched(this.uri); }
   private target(dest: FakeFile | FakeDirectory) { return dest instanceof FakeDirectory ? `${dest.uri}/${this.name}` : dest.uri; }
   /** As on the phone: moving onto a file that exists fails, unless `overwrite` is asked for. */
   async move(dest: FakeFile | FakeDirectory, options?: { overwrite?: boolean }) {
@@ -117,11 +136,16 @@ export class FakeFile {
     if (phone().files.has(to) && !options?.overwrite) throw new Error('destination already exists');
     phone().files.delete(this.uri);
     phone().files.set(to, n);
+    touched(this.uri);
+    touched(to);
     this.uri = to;
   }
   async copy(dest: FakeFile | FakeDirectory) {
     const n = this.node;
     if (!n) throw new Error('no such file');
+    if (phone().failWrites !== null && this.target(dest).includes(phone().failWrites!)) throw new Error('disk full');
+    if (phone().holdWrites !== null && this.target(dest).includes(phone().holdWrites!)) await new Promise<void>(r => phone().heldWrites.push(r));
+    touched(this.target(dest));
     phone().files.set(this.target(dest), { bytes: n.bytes.slice(), mtime: ++phone().clock });
   }
   open() {

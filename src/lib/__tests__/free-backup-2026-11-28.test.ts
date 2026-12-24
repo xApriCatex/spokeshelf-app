@@ -69,8 +69,8 @@ test('the local listing and paywall describe the same free and paid modes as the
 });
 
 test('the formats offered to a new listener are all marked playable', () => {
-  const firstRun = read('src/app/(tabs)/index.tsx');
-  const onboarding = firstRun.match(/Spokeshelf plays audiobooks you already own: (.+) files without copy protection/)?.[1];
+  const firstRun = read('src/components/bring-in.tsx');
+  const onboarding = firstRun.match(/Import an audiobook you have as files: (.+)\./)?.[1];
   expect(onboarding).toBeDefined();
   const options = onboarding!.split(/, | or /).map(ext => kindOf(`book.${ext}`));
   expect(options).toHaveLength(6);

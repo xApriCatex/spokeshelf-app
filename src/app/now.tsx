@@ -9,6 +9,7 @@ import { attempt } from '@/components/attempt';
 import { menu, type MenuItem } from '@/components/confirm';
 import { Art, bookMenu, IconButton } from '@/components/books';
 import { Notices } from '@/components/notices';
+import { RatingMoment } from '@/components/rating-moment';
 import { SeekBar } from '@/components/seek-bar';
 import { Button, HEADING_MAX, Muted, useClock } from '@/components/ui';
 import { chapterAt, fmtLength, fmtTime, partAt, sleepMinutesLeft } from '@/lib/library';
@@ -22,6 +23,10 @@ const SPEEDS = [0.5, 0.75, 1, 1.1, 1.25, 1.5, 1.75, 2];
 const speedText = (r: number) => `${r}×`;
 
 export default function NowPlaying() {
+  return <><RatingMoment /><Player /></>;
+}
+
+function Player() {
   const st = useSt();
   const now = P.useNow();
   const { settings } = useData();

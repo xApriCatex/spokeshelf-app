@@ -8,7 +8,6 @@
 import { useSyncExternalStore } from 'react';
 import { requireOptionalNativeModule } from 'expo';
 import { AppState } from 'react-native';
-import { Asset } from 'expo-asset';
 import { Directory, File, Paths } from 'expo-file-system';
 
 import { extOf, freeName, kindOf, safeName, whyNot } from './formats';
@@ -21,6 +20,7 @@ import { bookFolder, coverName, freshen, PRINT_BYTES, printOf, printStart, recon
 import { loadProblem, trackIndexUnreadable } from './db';
 import { applyScan, forgetDeletedParts, getBook, getBooks, getData, libraryUnreadable, READ_FAILED, savingBlocked, setFlash } from './store';
 import { isStoryBook, STORY } from './story';
+import { storyFile } from './story-file';
 import { readTags } from './tags';
 import { waitForFile } from './file-wait';
 import { AppError, errorWords } from './error-words';
@@ -512,6 +512,7 @@ async function copyIn(result: File[], cancelled = () => false, finish = () => {}
 
 // ---- the short story that comes with the app (story.ts) ----
 export const STORY_FAILED = "The story couldn't be put on your shelf. The phone may be full. Try again in a moment.";
+export const STORY_COMING = "The story is in Spokeshelf's folder and will be on your shelf in a moment.";
 const STORY_MS = 20_000;
 let storyRun: Promise<string> | null = null;
 
@@ -528,13 +529,12 @@ async function putStory(): Promise<string> {
   if (there) return there;
   // In turn with imports: they share the hidden folder and the names they pick.
   const run = importing.then(() => limited(async gaveUp => {
-    const { localUri } = await Asset.fromModule(require('../../assets/story/the-open-window.m4a')).downloadAsync();
-    if (!localUri) throw new Error('the story is not in this copy of the app');
     const incoming = new Directory(shelf(), '.incoming', newId());
-    incoming.create({ intermediates: true, idempotent: true });
     try {
+      const source = new File(await storyFile());
+      incoming.create({ intermediates: true, idempotent: true });
       const part = new File(incoming, STORY.file);
-      await new File(localUri).copy(part);
+      await source.copy(part);
       if (gaveUp()) return false;
       if (part.size !== STORY.size) throw new Error('the story was not copied whole');
       await part.move(new File(shelf(), freeName(STORY.file, shelf().list().map(i => i.name))));
@@ -543,13 +543,14 @@ async function putStory(): Promise<string> {
       console.warn('story', e);
       return false;
     } finally {
-      try { incoming.delete(); } catch { /* cleared at the next import */ }
+      try { if (incoming.exists) incoming.delete(); } catch { /* cleared at the next import */ }
     }
   }, false, STORY_MS));
   importing = run.catch(() => undefined);
-  if (await run) await scanSettled();
+  const copied = await run;
+  if (copied) await scanSettled();
   const key = shelved();
-  if (!key) throw new AppError(STORY_FAILED);
+  if (!key) throw new AppError(copied ? STORY_COMING : STORY_FAILED);
   return key;
 }
 

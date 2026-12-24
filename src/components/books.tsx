@@ -5,15 +5,16 @@ import { SymbolView, type SFSymbol } from 'expo-symbols';
 import { memo, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
-import { attempt } from '@/components/attempt';
+import { attempt, failed } from '@/components/attempt';
 import { ask, confirm, menu, type MenuItem, notify } from '@/components/confirm';
 import { blankCover } from '@/lib/blank-cover';
-import { coverUri, deleteBookFiles, importFromFiles } from '@/lib/importer';
+import { addStory, coverUri, deleteBookFiles, importFromFiles } from '@/lib/importer';
 import { type Book, type Bookmark, bookFolderLabel, bookTime, chapterAt, fmtLength, fmtTime, fractionOf, progressFor } from '@/lib/library';
 import * as P from '@/lib/player';
 import { skipIcon } from '@/lib/skip-icon';
 import { usePro } from '@/lib/pro';
-import { deleteBookmark, getData, setBookmarkNote, setFlash, skipLengths, useBooks, useData } from '@/lib/store';
+import { noteTrouble } from '@/lib/rate';
+import { deleteBookmark, getBook, getData, setBookmarkNote, setFlash, skipLengths, useBooks, useData } from '@/lib/store';
 import { F, NUM, S, themed, useC } from '@/theme';
 import { errorWords } from '@/lib/error-words';
 
@@ -104,20 +105,38 @@ async function deleteBook(b: Book) {
   try {
     const outcome = await deleteBookFiles(b);
     setFlash(outcome === 'ok' ? `Deleted ${b.title}` : `Deleted the files of ${b.title}. The library will catch up at the next check.`);
-  } catch (e) { setFlash(`Couldn't delete ${b.title}: ${errorWords(e)}`); }
+  } catch (e) { noteTrouble(); setFlash(`Couldn't delete ${b.title}: ${errorWords(e)}`); }
 }
 
-/** The Import button: the Files picker, then one line saying what came in. */
-export async function runImport() {
+/** Files that weren't taken in, each with its reason: at most four are named. */
+const notTaken = (skipped: readonly string[]) =>
+  [...skipped.slice(0, 4).map(x => (/[.!?]$/.test(x) ? x : `${x}.`)), ...(skipped.length > 4 ? [`And ${skipped.length - 4} more.`] : [])].join('\n\n');
+
+/**
+ * The Import button: the Files picker, then what came in. One book opens at its own page, where Play is, unless the
+ * listener has gone on to another screen (`inFront`). A refused file says why in a message that stays until it is read.
+ */
+export async function runImport(inFront: () => boolean = () => false) {
   try {
     const r = await importFromFiles();
-    if (r.added || r.skipped.length) {
-      const why = r.skipped.length === 1 ? ` Skipped ${r.skipped[0]}.` : r.skipped.length ? ` Skipped ${r.skipped.length}: ${r.skipped.slice(0, 2).join('; ')}${r.skipped.length > 2 ? '; …' : ''}.` : '';
+    if (r.added) {
+      const got = r.scanned === 'ok' ? r.books.map(k => getBook(k)).filter(b => b !== undefined) : [];
       // Copied is not the same as on the shelf: say so when the library couldn't take them in yet (43s).
-      const shelved = r.scanned === 'ok' ? '' : r.scanned === 'unreadable' ? ' They will show once Spokeshelf can open your library again.' : " They are in Spokeshelf's folder; tap Check the books folder again in Settings to add them.";
-      setFlash(`${r.added ? `Added ${plural(r.added, 'file', 'files')}.${shelved}` : ''}${why}`.trim());
+      const later = r.scanned === 'unreadable' ? ' They will show once Spokeshelf can open your library again.'
+        : r.scanned === 'failed' ? " They will show in a moment. If they don't, tap Check the books folder again in Settings." : '';
+      setFlash(got.length === 1 ? `Added ${got[0].title}.` : got.length ? `Added ${got.length} books.` : `Added ${plural(r.added, 'file', 'files')}.${later}`);
+      if (got.length === 1 && !r.skipped.length && inFront()) router.push({ pathname: '/book/[key]', params: { key: got[0].key } });
     }
-  } catch (e) { setFlash(`Couldn't import: ${errorWords(e)}`); }
+    if (r.skipped.length) failed(r.added ? `${plural(r.skipped.length, "file wasn't", "files weren't")} added` : 'Nothing was added', notTaken(r.skipped));
+  } catch (e) { failed("Couldn't import", errorWords(e)); }
+}
+
+/** The story that comes with the app: onto the shelf and playing, unless the listener has gone on to another screen. */
+export async function playStory(inFront: () => boolean) {
+  try {
+    const key = await addStory();
+    if (inFront() && attempt(() => P.openBook(key, { play: true }), "Couldn't play")) router.push('/now');
+  } catch (e) { failed("Couldn't open the story", errorWords(e)); }
 }
 
 // ---- a book row ----
