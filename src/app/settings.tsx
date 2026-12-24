@@ -3,7 +3,7 @@ import Constants from 'expo-constants';
 import { router } from 'expo-router';
 import { View } from 'react-native';
 
-import { attempt } from '@/components/attempt';
+import { attempt, failed } from '@/components/attempt';
 import { confirm, notify } from '@/components/confirm';
 import { runImport } from '@/components/books';
 import { Body, Chip, Chips, Group, H2, Muted, Row, Screen } from '@/components/ui';
@@ -45,7 +45,7 @@ export default function Settings() {
       if (missing && !await confirm('Save a partial backup?',
         `${plural(missing, 'saved item', 'saved items')} could not be read and will be left out.`, 'Save anyway')) return;
       await shareText(makeBackup(snapshot), backupName(), 'application/json');
-    } catch (e) { notify("Couldn't save the backup", errorWords(e)); }
+    } catch (e) { failed("Couldn't save the backup", errorWords(e)); }
   };
 
   const restore = async () => {
@@ -63,17 +63,17 @@ export default function Settings() {
         r.notFound ? `${plural(r.notFound, "file in the backup isn't", "files in the backup aren't")} on this phone yet; copy the book files over, then restore again.` : '',
       ];
       notify('Restored', parts.filter(Boolean).join(' '));
-    } catch (e) { notify("Couldn't restore", errorWords(e)); }
+    } catch (e) { failed("Couldn't restore", errorWords(e)); }
   };
 
   const rebuild = async () => {
     try {
       const outcome = await scan(true);
       if (outcome === 'ok') setFlash(`Library checked: ${plural(getBooks().length, 'book', 'books')}.`);
-      else if (outcome === 'unreadable') notify("Couldn't check the library", 'Your saved library could not be read, so nothing was changed. Close Spokeshelf fully and open it again.');
-      else notify("Couldn't check the library", "Spokeshelf couldn't look through its books folder. Try again in a moment.");
+      else if (outcome === 'unreadable') failed("Couldn't check the library", 'Your saved library could not be read, so nothing was changed. Close Spokeshelf fully and open it again.');
+      else failed("Couldn't check the library", "Spokeshelf couldn't look through its books folder. Try again in a moment.");
     }
-    catch (e) { notify("Couldn't check the library", errorWords(e)); }
+    catch (e) { failed("Couldn't check the library", errorWords(e)); }
   };
 
   return (

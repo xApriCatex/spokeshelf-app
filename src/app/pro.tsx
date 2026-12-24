@@ -4,6 +4,7 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect } from 'react';
 import { AccessibilityInfo, View } from 'react-native';
 
+import { failed } from '@/components/attempt';
 import { notify } from '@/components/confirm';
 import { Body, Button, Card, H2, Muted, Screen } from '@/components/ui';
 import { buy, FREE_FOREVER, loadPrice, PRO_FEATURES, restore, usePro } from '@/lib/pro';
@@ -19,7 +20,7 @@ export default function Pro() {
     const r = await restore();
     if (r === 'restored') notify('Pro is on', 'Your purchase was found on this Apple account.');
     else if (r === 'none') notify('No purchase found', 'This Apple account has not bought Spokeshelf Pro. If you used a different Apple account, sign in with it in the App Store and try again.');
-    else notify("Couldn't check", "Couldn't reach the App Store. Check your connection and try again.");
+    else failed("Couldn't check", "Couldn't reach the App Store. Check your connection and try again.");
   };
 
   return (

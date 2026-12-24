@@ -539,6 +539,9 @@ async function putStory(): Promise<string> {
       if (part.size !== STORY.size) throw new Error('the story was not copied whole');
       await part.move(new File(shelf(), freeName(STORY.file, shelf().list().map(i => i.name))));
       return true;
+    } catch (e) {
+      console.warn('story', e);
+      return false;
     } finally {
       try { incoming.delete(); } catch { /* cleared at the next import */ }
     }
