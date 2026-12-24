@@ -29,9 +29,10 @@ name: A rating is asked for on pausing after five minutes
 - tapOn:
     text: "Pause"
     leftOf: "Forward 30 seconds"
+# The prompt is a program of Apple's that has to start first: 28 seconds on a slow Mac (Cratebox, run 51534661864).
 - extendedWaitUntil:
     visible: "Not Now"
-    timeout: 15000
+    timeout: 90000
     optional: true
 - takeScreenshot: 11-rating-when-paused
 - runFlow:
@@ -41,4 +42,4 @@ name: A rating is asked for on pausing after five minutes
       - tapOn: "Not Now"
 - extendedWaitUntil:
     visible: "Play"
-    timeout: 15000
+    timeout: 60000

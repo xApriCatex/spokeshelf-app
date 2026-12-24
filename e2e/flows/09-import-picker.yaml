@@ -10,19 +10,35 @@ name: An audiobook chosen in the Files window plays
     timeout: 60000
 - assertNotVisible: "Lantern Tide.*"
 - tapOn: "Import from Files"
+# The window is a program of Apple's that has to start first: 63 seconds on a slow Mac (Cratebox, run 51534661864).
 - extendedWaitUntil:
     visible: "(Cancel|Close)"
-    timeout: 60000
-# Files opens on Recents or on the last folder: go to On My iPhone when the book is not in view.
-- runFlow:
-    when:
+    timeout: 180000
+# Files opens on Recents or on the last folder: go to On My iPhone when the book is not in view. The window's Cancel button
+# can be there well before its tabs are: looked for once, Browse was missed for good (Spokeshelf, run 51553574169). So it is
+# tried again until the book is in view.
+- repeat:
+    times: 6
+    while:
       notVisible: "Lantern Tide.*"
     commands:
-      - tapOn:
-          text: "Browse"
+      - extendedWaitUntil:
+          visible: "(Browse|On My iPhone)"
+          timeout: 30000
           optional: true
+      - runFlow:
+          when:
+            notVisible: "On My iPhone"
+          commands:
+            - tapOn:
+                text: "Browse"
+                optional: true
       - tapOn:
           text: "On My iPhone"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Lantern Tide.*"
+          timeout: 20000
           optional: true
 - extendedWaitUntil:
     visible: "Lantern Tide.*"
