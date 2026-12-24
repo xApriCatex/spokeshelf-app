@@ -1,7 +1,6 @@
 // The story file the app ships: it is the one the code knows, it reads as a book, and the app's own lookup finds it.
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { AssetRegistry } from 'react-native';
 
 import { books, type Track } from '../library';
 import { PRINT_BYTES, printOf, printStart } from '../scan';
@@ -33,13 +32,15 @@ test('only the story alone counts as an unstarted shelf', () => {
   expect([onlyStory([]), onlyStory(books([story])), onlyStory(books([story, own]))]).toEqual([false, true, false]);
 });
 
-test('the lookup asks for that very file, inside the app', async () => {
+test('the app ships that file and no other as the story, and looks it up inside itself', async () => {
+  // Jest hands every asset the same made-up name, so which file is asked for is read from the source.
+  const asked = [...readFileSync(join(__dirname, '../story-file.ts'), 'utf8').matchAll(/require\('([^']+)'\)/g)].map(m => m[1]);
+  expect(asked).toEqual(['../../assets/story/the-open-window.m4a']);
   const { Asset } = jest.requireActual<typeof import('expo-asset')>('expo-asset');
   const from = jest.spyOn(Asset, 'fromModule').mockReturnValue({ downloadAsync: async () => ({ localUri: 'file:///app/story.m4a' }) } as never);
   const { storyFile } = jest.requireActual<typeof import('../story-file')>('../story-file');
   expect(await storyFile()).toBe('file:///app/story.m4a');
-  const asset = AssetRegistry.getAssetByID(from.mock.calls[0][0] as number);
-  expect(asset).toMatchObject({ name: 'the-open-window', type: 'm4a' });
+  expect(from).toHaveBeenCalledTimes(1);
   from.mockReturnValue({ downloadAsync: async () => ({ localUri: null }) } as never);
   await expect(storyFile()).rejects.toThrow(/not in this copy/);
 });
