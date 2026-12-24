@@ -61,10 +61,11 @@ function Shelves() {
     </View>
   );
 
-  const empty = all.length === 0 ? <>
+  // A View, not a fragment: the list gives what it shows when empty an onLayout of its own.
+  const empty = all.length === 0 ? <View>
     {scanning.checked ? null : <Muted style={st.none}>Looking for books…</Muted>}
     <BringIn first inFront={inFront} />
-  </> : <Muted style={st.none}>No book matches &quot;{q.trim()}&quot;.</Muted>;
+  </View> : <Muted style={st.none}>No book matches &quot;{q.trim()}&quot;.</Muted>;
 
   return (
     <SafeAreaView style={bst.screen} edges={['top', 'left', 'right']}>

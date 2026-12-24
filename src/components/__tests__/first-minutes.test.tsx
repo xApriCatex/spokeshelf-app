@@ -75,7 +75,10 @@ beforeEach(() => {
 
 describe('a shelf with nothing on it', () => {
   test('offers three ways on, and says which books can never work here', async () => {
+    const wrong = jest.spyOn(console, 'error');
     await render(<Library />);
+    // A fragment here was given an onLayout it can't take: a red notice over the player in the preview.
+    expect(wrong.mock.calls.filter(c => String(c[0]).includes('Invalid prop'))).toEqual([]);
     expect(screen.getByText('No books yet')).toBeTruthy();
     for (const b of ['Import from Files', 'Hear a short story']) expect(screen.getByRole('button', { name: b })).toBeTruthy();
     expect(screen.getByText(/The Open Window by Saki, 8 minutes/)).toBeTruthy();
