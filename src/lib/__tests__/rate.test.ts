@@ -68,6 +68,18 @@ test('five minutes heard earn it, also across a pause; less does not', async () 
   expect(await asks()).toBe(true);
 });
 
+test('a menu or question on the screen holds it back, however it was opened; closed, it is due again', async () => {
+  await playing(3600);
+  hear(0, 301);
+  const { noteOpen } = require('../rate') as typeof import('../rate');
+  const menu = noteOpen(), question = noteOpen();
+  menu();
+  menu(); // told twice: counts once
+  expect(await asks()).toBe(false);
+  question();
+  expect(await asks()).toBe(true);
+});
+
 test('jumps are not listening: skipping through a book earns nothing', async () => {
   const { P } = await playing(3600);
   for (let at = 0; at < 3000; at += 30) { P.skipBy(30); await flush(); player().emit({ playing: true, currentTime: at + 30 }); }
