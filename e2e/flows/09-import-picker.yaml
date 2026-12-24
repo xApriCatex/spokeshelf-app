@@ -1,0 +1,52 @@
+# A book of their own through the Import button, all the way: Apple's Files window opens, an audiobook kept on the iPhone can be
+# chosen there, its own page opens, and that same book plays. Until 1.1.1 no robot ever used this window, and the types it was
+# asked for were none that iOS knows. run.sh first puts "Lantern Tide.m4b" (three chapters, title and author inside it) under
+# On My iPhone, and afterwards checks the library, the copy, the original, and that this book's own place moves.
+appId: app.spokeshelf
+name: An audiobook chosen in the Files window plays
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "Now a book of your own"
+    timeout: 60000
+- assertNotVisible: "Lantern Tide.*"
+- tapOn: "Import from Files"
+- extendedWaitUntil:
+    visible: "(Cancel|Close)"
+    timeout: 60000
+# Files opens on Recents or on the last folder: go to On My iPhone when the book is not in view.
+- runFlow:
+    when:
+      notVisible: "Lantern Tide.*"
+    commands:
+      - tapOn:
+          text: "Browse"
+          optional: true
+      - tapOn:
+          text: "On My iPhone"
+          optional: true
+- extendedWaitUntil:
+    visible: "Lantern Tide.*"
+    timeout: 60000
+- waitForAnimationToEnd:
+    timeout: 5000
+- takeScreenshot: 14-files-window
+- tapOn: "Lantern Tide.*"
+- tapOn: "Open"
+# Only the book's own page counts its chapters; its title, author and chapters are read from inside the file.
+- extendedWaitUntil:
+    visible: "3 chapters"
+    timeout: 60000
+- assertVisible: "Lantern Tide"
+- assertVisible: "Orla Fenn"
+- assertVisible: "The Lamp Room.*"
+- takeScreenshot: 15-imported-book
+- tapOn: "Play"
+- extendedWaitUntil:
+    visible: "Pause"
+    timeout: 20000
+- assertVisible: "Lantern Tide"
+- assertNotVisible: "The Open Window"
+- waitForAnimationToEnd:
+    timeout: 5000
+- takeScreenshot: 16-imported-book-playing

@@ -21,7 +21,8 @@ NO_BOOK_LOADED = ['01-empty-library', '02-library-with-book', '10-after-delete']
 STRIP_MAX = 0.05
 EXPECTED = ['01-empty-library', '02-library-with-book', '03-book', '04-playing', '05-sleep-timer-set',
             '06-stopped-by-timer', '07-place-after-restart', '08-settings', '09-pro-locked', '10-after-delete',
-            '11-rating-when-paused', '12-story-playing', '13-library-with-story']
+            '11-rating-when-paused', '12-story-playing', '13-library-with-story', '14-files-window',
+            '15-imported-book', '16-imported-book-playing']
 
 
 def ink(path):

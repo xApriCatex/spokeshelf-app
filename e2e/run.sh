@@ -142,12 +142,43 @@ PY
   ls -l "$DIR"
 }
 
+# The audiobook the robot chooses in Apple's Files window (flow 09), and the same as place() for that one book.
+PICKED="Lantern Tide.m4b"
+picked_place() { sql "select json_extract(json, '\$.at') from progress where json_extract(json, '\$.part') = (select id from track where file = '$PICKED')" | tr -d ';'; }
+# What the Files app shows as "On My iPhone": the shared folder of its own storage provider. It is there once Files has run.
+on_my_iphone() {
+  local P G T
+  for T in 1 2; do
+    for P in "$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/Containers/Shared/AppGroup"/*/.com.apple.mobile_container_manager.metadata.plist; do
+      G="$(/usr/libexec/PlistBuddy -c 'Print :MCMMetadataIdentifier' "$P" 2>/dev/null)"
+      if [ "$G" = group.com.apple.FileProvider.LocalStorage ]; then
+        mkdir -p "$(dirname "$P")/File Provider Storage" && echo "$(dirname "$P")/File Provider Storage"; return
+      fi
+    done
+    [ $T = 1 ] && { xcrun simctl launch "$UDID" com.apple.DocumentsApp >/dev/null 2>&1; sleep 10; xcrun simctl terminate "$UDID" com.apple.DocumentsApp >/dev/null 2>&1; }
+  done
+  return 1
+}
+
 # The checkers judge hand-made samples first, including ones that must fail (APP-CHECKLIST 43ad).
 python3 "$HERE/check_sleep.py" --selftest || { echo "ROBOT RUN FAILED: check_sleep.py misjudged its samples"; exit 1; }
 
 # The flows, in order (APP-CHECKLIST 43ag): every one must exist and run, and a flow file not in this list fails.
-FLOWS="01-first-run 02-book-found-and-play 03-sleep-timer-set 04-stopped-by-timer 05-place-after-restart 05b-rating-when-paused 06-pro-locked 07-delete-book 08-story"
+FLOWS="01-first-run 02-book-found-and-play 03-sleep-timer-set 04-stopped-by-timer 05-place-after-restart 05b-rating-when-paused 06-pro-locked 07-delete-book 08-story 09-import-picker"
 FAILED=0
+# Every kind of file the app plays must be free to choose in the Files window. iOS itself is asked, with the lists read from the
+# code (pickers.test.ts checks that they can be). First, only shown: what the list of 1.1.1 came to.
+code_list() { sed -n "s/^export const $2 = \[\(.*\)\].*;\$/\1/p" "$HERE/../src/lib/$1" | tr -d "' "; }
+PROBE="$(mktemp -d)/picker_types"
+if xcrun --sdk iphonesimulator swiftc -target "$(uname -m)-apple-ios17.0-simulator" "$HERE/picker_types.swift" -o "$PROBE" 2> "$OUT/picker-types-build.txt"; then
+  PLAYS="$(code_list formats.ts PLAYABLE)"
+  echo "==== the Files window, as 1.1.1 asked for it (shown only) ===="
+  xcrun simctl spawn "$UDID" "$PROBE" "public.audio,public.mp3,public.mpeg-4-audio,com.apple.m4a-audio,com.apple.protected-mpeg-4-audio,com.audible.aa-audiobook,org.xiph.flac,com.microsoft.waveform-audio,public.aiff-audio" "$PLAYS" 2>&1
+  echo "==== the Files window, as the app asks for it now ===="
+  xcrun simctl spawn "$UDID" "$PROBE" "$(code_list importer.native.ts PICK_TYPES)" "$PLAYS" "$(code_list formats.ts UNPLAYABLE),$(code_list formats.ts PROTECTED)" \
+    "$(python3 -c "import json, sys; print(','.join(json.load(open(sys.argv[1]))['expo']['ios']['infoPlist']['CFBundleDocumentTypes'][0]['LSItemContentTypes']))" "$HERE/../app.json")" 2>&1 ||
+    { echo "FAILED: the Files window greys out audiobooks the app can play"; FAILED=1; }
+else echo "FAILED: the check of the Files window could not be built"; head -5 "$OUT/picker-types-build.txt"; FAILED=1; fi
 STOPPED_AT=""
 for X in "$HERE"/flows/*.yaml; do
   case " $FLOWS " in *" $(basename "$X" .yaml) "*) ;; *) echo "FAILED: flow $(basename "$X") is not in the list in run.sh"; FAILED=1 ;; esac
@@ -172,6 +203,11 @@ for F in $FLOWS; do
   FLOW="$HERE/flows/$F.yaml"
   echo "==== $F ===="
   if [ ! -f "$FLOW" ]; then echo "FAILED: flow $F.yaml is missing"; FAILED=1; continue; fi
+  case "$F" in
+    09-*)
+      FILES="$(on_my_iphone)" && cp "$HERE/files/$PICKED" "$FILES/" ||
+        { echo "FAILED: no On My iPhone folder in this simulator, so the Files window has nothing to show"; FAILED=1; continue; } ;;
+  esac
   for TRY in 1 2; do
     maestro --device "$UDID" test "$FLOW" \
       --test-output-dir="$OUT/$F" --debug-output="$OUT/$F/debug" --flatten-debug-output \
@@ -281,6 +317,18 @@ for F in $FLOWS; do
       if python3 -c "import sys; a, b = (float(x or -1) for x in sys.argv[1:]); sys.exit(0 if b > a + 3 else 1)" "$A" "$B"; then
         echo "The story plays: its saved place moves (ok)"
       else echo "FAILED: the story's saved place did not move"; FAILED=1; fi ;;
+    09-*)
+      check_rows "holds the book chosen in Files, with what is written inside it" "Lantern Tide|Orla Fenn|1|360|3;" \
+        "select title, artist, playable, cast(round(duration) as int), json_array_length(chapters) from track where file = '$PICKED'" || { FAILED=1; continue; }
+      if cmp -s "$HERE/files/$PICKED" "$(container)/Documents/$PICKED"; then echo "Files: the whole book is in Spokeshelf's folder (ok)"
+      else echo "FAILED: the copy in Spokeshelf's folder is missing or not the same file"; FAILED=1; fi
+      if cmp -s "$HERE/files/$PICKED" "$FILES/$PICKED"; then echo "Files: the original is still where it was (ok)"
+      else echo "FAILED: the original in Files is gone or changed"; FAILED=1; fi
+      A="$(picked_place)"; sleep 12; B="$(picked_place)"
+      echo "That book's saved place while playing: ${A:-none} s, then ${B:-none} s 12 s later"
+      if python3 -c "import sys; a, b = (float(x or -1) for x in sys.argv[1:]); sys.exit(0 if b > a + 3 else 1)" "$A" "$B"; then
+        echo "The book chosen in Files plays: its saved place moves (ok)"
+      else echo "FAILED: the saved place of the book chosen in Files did not move"; FAILED=1; fi ;;
   esac
 done
 

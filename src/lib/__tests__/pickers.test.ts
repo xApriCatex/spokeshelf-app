@@ -16,9 +16,10 @@ jest.mock('../pro', () => jest.requireActual('../../../test-support/native-fakes
 const mockFiles = jest.fn(async (_: object) => []);
 const mockBackup = jest.fn(async (_: object) => ({ canceled: true, assets: null }));
 
-import { PLAYABLE } from '../formats';
+import { PLAYABLE, PROTECTED, UNPLAYABLE } from '../formats';
 import { importFromFiles, PICK_TYPES } from '../importer.native';
 import { BACKUP_TYPES, pickText } from '../share.native';
+import { memoryHandle, readTags } from '../tags';
 
 const root = join(__dirname, '../../..');
 const read = (path: string) => readFileSync(join(root, path), 'utf8');
@@ -47,12 +48,22 @@ test('a backup can be chosen whatever the phone takes it for', async () => {
   expect(mockBackup).toHaveBeenCalledWith({ type: ['*/*'], copyToCacheDirectory: true });
 });
 
-test('the robot run can read both lists from the code, one line each', () => {
+test('the robot run can read the lists from the code, one line each', () => {
   const list = (path: string, name: string) => {
     const line = new RegExp(`^export const ${name} = \\[(.*)\\].*;$`, 'm').exec(read(path));
     return line?.[1].replace(/['\s]/g, '').split(',');
   };
   expect(list('src/lib/importer.native.ts', 'PICK_TYPES')).toEqual(PICK_TYPES);
   expect(list('src/lib/formats.ts', 'PLAYABLE')).toEqual([...PLAYABLE]);
-  expect(read('e2e/run.sh')).toMatch(/PICK_TYPES[\s\S]*PLAYABLE[\s\S]*picker_types\.swift/);
+  expect(list('src/lib/formats.ts', 'UNPLAYABLE')).toEqual([...UNPLAYABLE]);
+  expect(list('src/lib/formats.ts', 'PROTECTED')).toEqual([...PROTECTED]);
+  expect(read('e2e/run.sh')).toMatch(/picker_types\.swift[\s\S]*PLAYABLE[\s\S]*PICK_TYPES/);
+});
+
+test('the audiobook the robot chooses there is a real one: title, author and three chapters inside an .m4b', async () => {
+  const bytes = new Uint8Array(readFileSync(join(root, 'e2e/files/Lantern Tide.m4b')));
+  const t = await readTags(memoryHandle(bytes), 'Lantern Tide.m4b');
+  expect(t).toMatchObject({ title: 'Lantern Tide', artist: 'Orla Fenn', album: 'Lantern Tide' });
+  expect(Math.round(t.duration!)).toBe(360);
+  expect(t.chapters.map(c => [c.title, Math.round(c.start)])).toEqual([['The Lamp Room', 0], ['Low Water', 120], ['The Light Comes On', 240]]);
 });
