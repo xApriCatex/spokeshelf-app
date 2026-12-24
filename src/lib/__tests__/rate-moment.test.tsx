@@ -7,12 +7,13 @@ import { ActionSheetIOS, Alert, AppState } from 'react-native';
 
 import Library from '../../app/(tabs)/index';
 import { failed } from '../../components/attempt';
-import { menu } from '../../components/confirm';
+import { ask, confirm, menu, notify } from '../../components/confirm';
 import { RatingMoment } from '../../components/rating-moment';
 import type { Progress } from '../library';
 import { blank } from '../model';
 import { MOMENT_MS, noteHeard, noteTrouble } from '../rate';
 import * as store from '../store';
+import { STORY } from '../story';
 
 jest.setTimeout(20_000); // the first test draws the whole screen for the first time: over 5 s on a busy PC
 const mockAsked = { n: 0, breaks: false };
@@ -193,17 +194,62 @@ test.each([['on, as the phone slept', 3_600_000], ['back, by hand or by a time z
   expect(mockAsked.n).toBe(0);
 });
 
-test('a menu opened while it waits: nothing lands on top of it; it comes at the next quiet moment', async () => {
+type Buttons = { text?: string; onPress?: (v?: string) => void }[];
+/** Opens one of the app's menus or questions; what it returns closes it, as the person would. */
+const OPENS: [string, () => () => void][] = [
+  ['a menu', () => {
+    const sheet = jest.spyOn(ActionSheetIOS, 'showActionSheetWithOptions').mockImplementation(() => {});
+    menu('Sleep timer', [{ label: 'In 5 minutes', run: () => {} }]);
+    return () => sheet.mock.calls[0][1](1); // Cancel, or a tap beside it
+  }],
+  ['a question', () => { const box = jest.spyOn(Alert, 'alert').mockImplementation(() => {}); void confirm('Delete?', 'x', 'Delete'); return () => (box.mock.calls[0][2] as Buttons)[0].onPress!(); }],
+  ['a message', () => { const box = jest.spyOn(Alert, 'alert').mockImplementation(() => {}); notify('Emma', 'By Jane Austen'); return () => (box.mock.calls[0][2] as Buttons)[0].onPress!(); }],
+  ['a note being written', () => { const box = jest.spyOn(Alert, 'prompt').mockImplementation(() => {}); void ask('Add a note', 'x', 'Save'); return () => (box.mock.calls[0][2] as Buttons)[1].onPress!('Good bit'); }],
+];
+
+test.each(OPENS)('%s opened while it waits: nothing lands on top of it; it comes once that is closed', async (_, opens) => {
   await open();
   await listen(6);
   await comeBack();
   await later(1000);
-  jest.spyOn(ActionSheetIOS, 'showActionSheetWithOptions').mockImplementation(() => {});
-  await act(async () => { menu('A book', [{ label: 'Book info', run: () => {} }]); });
+  let close = () => {};
+  await act(async () => { close = opens(); });
+  await later(30_000);
+  await comeBack(); // a call came in and went again
   await later(5000);
   expect([mockAsked.n, used()]).toEqual([0, 0]);
-  await show(false);
-  await show(true);
+  await act(async () => close());
+  await later(1000);
+  expect(mockAsked.n).toBe(0);
+  await later(1000);
+  expect(mockAsked.n).toBe(1);
+});
+
+test.each(OPENS)('%s opened first, then the sleep timer stops the book under it: nothing until it is closed', async (_, opens) => {
+  await open();
+  await say({ playing: true });
+  await listen(6);
+  let close = () => {};
+  await act(async () => { close = opens(); });
+  await say({ playing: false });
+  await later(60_000);
+  expect([mockAsked.n, used()]).toEqual([0, 0]);
+  await act(async () => close());
+  await later(2000);
+  expect([mockAsked.n, used()]).toEqual([1, 1]);
+});
+
+test('one question straight after another (a menu, then "Delete?"): both must be closed', async () => {
+  await open();
+  await listen(6);
+  let closeBox = () => {};
+  const sheet = jest.spyOn(ActionSheetIOS, 'showActionSheetWithOptions').mockImplementation(() => {});
+  await act(async () => { menu('Emma', [{ label: 'Delete from iPhone…', run: () => { closeBox = OPENS[1][1](); } }]); });
+  await act(async () => { sheet.mock.calls[0][1](0); });
+  await comeBack();
+  await later(10_000);
+  expect(mockAsked.n).toBe(0);
+  await act(async () => { closeBox(); closeBox(); }); // told twice: counts once
   await later(2000);
   expect(mockAsked.n).toBe(1);
 });
@@ -215,7 +261,8 @@ test('something refused as it waits (an import, a purchase, a save): nothing the
   await later(1000);
   const said = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   await act(async () => { failed("Couldn't import", 'The iPhone is full.'); });
-  expect(said).toHaveBeenCalledWith("Couldn't import", 'The iPhone is full.');
+  expect(said).toHaveBeenCalledWith("Couldn't import", 'The iPhone is full.', expect.anything(), expect.anything());
+  await act(async () => { (said.mock.calls[0][2] as Buttons)[0].onPress!(); }); // read, and closed
   await later(5000);
   await comeBack();
   await later(5000);
@@ -281,6 +328,22 @@ test('someone the older version asked at the first finished book is asked again 
   await later(5000);
   expect(mockAsked.n).toBe(1);
   expect(used()).toBe(2);
+});
+
+test.each(['tracks', 'missing'] as const)('the story that comes with the app, finished, is not one of the five (its file in the library\'s %s)', async where => {
+  await open({ rateAsked: 1 }, 4);
+  await act(async () => {
+    Object.assign(store.getData(), { [where]: [{ id: 't4', file: STORY.file, size: STORY.size, print: STORY.print }] });
+    store.getData().progress.push(done(4)); // the story, part t4
+  });
+  await listen(5);
+  await comeBack();
+  await later(5000);
+  expect([mockAsked.n, used()]).toEqual([0, 1]);
+  await act(async () => { store.getData().progress.push(done(5)); }); // a fifth book of their own
+  await comeBack();
+  await later(5000);
+  expect([mockAsked.n, used()]).toEqual([1, 2]);
 });
 
 test('asked by the older version, then that book started again or marked not finished: still not asked again', async () => {

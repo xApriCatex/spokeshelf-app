@@ -22,6 +22,9 @@ export type Phone = {
     stallMs: number;
     /** The owned purchase carries a revocation date (a refund Apple still lists). */
     revoked: boolean;
+    /** What Apple says to the next purchases: null: nothing yet (a sheet still open); an error: refused, told twice as on the phone. */
+    buying: { code: string; message: string } | 'no answer' | null;
+    onError: ((e: { code: string; message: string }) => unknown) | null;
     /** The app's purchase listener, for a test to deliver a purchase to. */
     onPurchase: ((p: Record<string, unknown>) => unknown) | null };
   players: FakePlayer[]; pro: boolean;
@@ -49,7 +52,7 @@ function fresh(): Phone {
     files: new Map(), dirs: new Set([ROOT, DOCS, `${ROOT}/Caches`]), clock: 1,
     db: { tracks: new Map(), progress: new Map(), bookmarks: new Map(), settings: {}, fail: false, failRead: false, problem: 0 },
     keychain: new Map(), keychainReadFail: false, keychainWriteFail: false, keychainStallMs: 0, keychainWriteTries: 0,
-    iap: { online: true, owned: false, price: '£2.99', fetches: 0, stallMs: 0, revoked: false, onPurchase: null },
+    iap: { online: true, owned: false, price: '£2.99', fetches: 0, stallMs: 0, revoked: false, buying: null, onError: null, onPurchase: null },
     players: [], pro: false, picked: null, appState: [], failWrites: null, failReads: null, failOpens: null, holdWrites: null, heldWrites: [],
     watchers: new Map(), report: null,
   };
@@ -297,9 +300,14 @@ export const iapModule = () => ({
   finishTransaction: async () => {},
   restorePurchases: async () => { if (!phone().iap.online) throw new Error('offline'); },
   fetchProducts: async () => { phone().iap.fetches++; return [{ id: SKU, displayPrice: phone().iap.price }]; },
-  requestPurchase: async () => {},
+  /** A refusal reaches the app both ways, as on the phone: through the error listener and as this call failing. */
+  requestPurchase: async () => {
+    const { buying, onError } = phone().iap;
+    if (buying === 'no answer') return new Promise<void>(() => {});
+    if (buying) { onError?.(buying); throw Object.assign(new Error(buying.message), buying); }
+  },
   purchaseUpdatedListener: (fn: (p: Record<string, unknown>) => unknown) => { phone().iap.onPurchase = fn; return { remove() { phone().iap.onPurchase = null; } }; },
-  purchaseErrorListener: () => ({ remove() {} }),
+  purchaseErrorListener: (fn: (e: { code: string; message: string }) => unknown) => { phone().iap.onError = fn; return { remove() { phone().iap.onError = null; } }; },
 });
 
 /** Lets every waiting promise step run. */

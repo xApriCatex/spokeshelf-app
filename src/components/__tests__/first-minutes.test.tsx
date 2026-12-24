@@ -56,11 +56,13 @@ const flash = async () => (await renderHook(() => store.useNotices())).result.cu
 const picks = (rows: Track[], more: Partial<Imported> = {}) =>
   jest.mocked(importFromFiles).mockImplementation(async () => {
     shelve(...rows);
-    return { added: rows.length, skipped: [], scanned: 'ok', books: rows.map(r => r.file), ...more };
+    return { added: rows.length, skipped: [], cantPlay: [], scanned: 'ok', books: rows.map(r => r.file), ...more };
   });
 const press = (name: string | RegExp, role: 'button' | 'link' = 'button') => fireEvent.press(screen.getByRole(role, { name }));
 const show = (on: boolean) => act(async () => { mockFocus.on = on; mockFocus.set.forEach(l => l()); });
 let said: jest.SpyInstance; // each test's own: restoreMocks takes a spy off again
+/** A message that stays until it is read was shown, in these words. */
+const told = (title: string, words: unknown) => expect(said).toHaveBeenCalledWith(title, words, expect.anything(), expect.anything());
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -88,7 +90,7 @@ describe('a shelf with nothing on it', () => {
     expect(open).toHaveBeenCalledWith('https://librivox.org');
     open.mockRejectedValue(new Error('no browser'));
     await press('Open librivox.org', 'link');
-    await waitFor(() => expect(said).toHaveBeenCalledWith("Couldn't open Safari", expect.stringContaining('librivox.org')));
+    await waitFor(() => told("Couldn't open Safari", expect.stringContaining('librivox.org')));
   });
 
   test('the story: one tap puts it on the shelf, plays it and opens the player; the button waits meanwhile', async () => {
@@ -118,7 +120,7 @@ describe('a shelf with nothing on it', () => {
     jest.mocked(addStory).mockRejectedValue(new Error('Your iPhone is full.'));
     await render(<Library />);
     await press('Hear a short story');
-    expect(said).toHaveBeenCalledWith("Couldn't open the story", expect.any(String));
+    told("Couldn't open the story", expect.any(String));
     expect(screen.getByRole('button', { name: 'Hear a short story' })).toBeTruthy();
   });
 });
@@ -161,7 +163,7 @@ describe('an import', () => {
   });
   test('never moves someone who has gone on to another screen', async () => {
     let finish = () => {};
-    jest.mocked(importFromFiles).mockImplementation(() => new Promise(r => { finish = () => { shelve(row('Emma.m4b')); r({ added: 1, skipped: [], scanned: 'ok', books: ['Emma.m4b'] }); }; }));
+    jest.mocked(importFromFiles).mockImplementation(() => new Promise(r => { finish = () => { shelve(row('Emma.m4b')); r({ added: 1, skipped: [], cantPlay: [], scanned: 'ok', books: ['Emma.m4b'] }); }; }));
     await run();
     await show(false);
     await act(async () => finish());
@@ -171,13 +173,13 @@ describe('an import', () => {
   test('refused: a message that stays says why, and names no more than four files', async () => {
     picks([], { skipped: ['Dune.aax: Only the Audible app can play it', 'b.x: no.', 'c.x: no', 'd.x: no', 'e.x: no', 'f.x: no'], books: [] });
     await run();
-    expect(said).toHaveBeenCalledWith('Nothing was added', 'Dune.aax: Only the Audible app can play it.\n\nb.x: no.\n\nc.x: no.\n\nd.x: no.\n\nAnd 2 more.');
+    told('Nothing was added', 'Dune.aax: Only the Audible app can play it.\n\nb.x: no.\n\nc.x: no.\n\nd.x: no.\n\nAnd 2 more.');
     expect(router.push).not.toHaveBeenCalled();
   });
   test('partly refused: the book is on the shelf, and the message about the rest is not covered by a new screen', async () => {
     picks([row('Emma.m4b')], { skipped: ['Dune.aax: Only the Audible app can play it.'] });
     await run();
-    expect(said).toHaveBeenCalledWith("1 file wasn't added", 'Dune.aax: Only the Audible app can play it.');
+    told("1 file wasn't added", 'Dune.aax: Only the Audible app can play it.');
     expect(router.push).not.toHaveBeenCalled();
   });
   test('cancelled says nothing', async () => {
@@ -187,10 +189,25 @@ describe('an import', () => {
     expect(router.push).not.toHaveBeenCalled();
     expect(await flash()).toBe('');
   });
-  test('copied but not shelved: says what will happen, and claims no book', async () => {
-    picks([row('Emma.m4b')], { scanned: 'failed', books: [] });
+  test('copied, and the shelf looks again by itself: says it will show in a moment, and claims no book', async () => {
+    picks([row('Emma.m4b')], { scanned: 'later', books: [] });
     await run();
     expect(await flash()).toMatch(/^Added 1 file\. They will show in a moment\./);
+    expect(said).not.toHaveBeenCalled();
+    expect(router.push).not.toHaveBeenCalled();
+  });
+  test.each([[1, '1 file is copied', 'take it in'], [3, '3 files are copied', 'take them all in']])('copied (%s), and nothing comes by itself: no promise, but where the files are and how to try again', async (n, copied, all) => {
+    picks(Array.from({ length: n }, (_, i) => row(`${i}.m4b`)), { scanned: 'failed', books: [], skipped: ['Dune.aax: no'] });
+    await run();
+    told('Not on your shelf yet', expect.stringMatching(new RegExp(`^${copied} into Spokeshelf's folder, but your library couldn't ${all}\\. To try again, open Settings and tap Check the books folder again\\.\n\nDune\\.aax: no\\.$`)));
+    expect(said).toHaveBeenCalledTimes(1);
+    expect(await flash()).toBe('');
+    expect(router.push).not.toHaveBeenCalled();
+  });
+  test('of a kind the iPhone cannot play: added, and a message that stays says why', async () => {
+    picks([row('Emma.ogg', { playable: false })], { cantPlay: ["Emma.ogg: OGG files can't be played on iPhone. Convert it first."] });
+    await run();
+    told("1 file can't be played", "Emma.ogg: OGG files can't be played on iPhone. Convert it first.");
     expect(router.push).not.toHaveBeenCalled();
   });
 });

@@ -67,7 +67,7 @@ describe('a first import', () => {
     const { S, I } = open();
     phone().picked = parts(12);
     const r = await done(I.importFromFiles());
-    expect(r).toEqual({ added: 12, skipped: [], scanned: 'ok', books: ['Emma'] });
+    expect(r).toEqual({ added: 12, skipped: [], cantPlay: [], scanned: 'ok', books: ['Emma'] });
     expect(S.getBooks().map(b => [b.title, b.parts.length])).toEqual([['Emma', 12]]);
   });
 
@@ -88,10 +88,47 @@ describe('a first import', () => {
     await jest.advanceTimersByTimeAsync(1500);
     appGoes('background');
     const r = await done(run);
-    expect(r).toMatchObject({ added: 6, scanned: 'failed' });
+    expect(r).toMatchObject({ added: 6, scanned: 'later' }); // coming back looks again by itself
     appGoes('active');
     await jest.advanceTimersByTimeAsync(5000);
     expect(S.getBooks().map(b => b.parts.length)).toEqual([6]);
+  });
+
+  test('into a folder that goes on changing: says it is coming, and it does come once the folder is still', async () => {
+    mockTagMs.each = 400; // every look is cut short by the next change
+    const { S, I } = open();
+    phone().picked = parts(1);
+    let n = 0;
+    const others = setInterval(() => putOther(n++), 150);
+    const putOther = (i: number) => { new (jest.requireMock('expo-file-system').File)(`${DOCS}/`, 'copying.tmp').create(); phone().watchers.get(DOCS)?.forEach(fn => fn()); return i; };
+    const r = await done(I.importFromFiles());
+    expect(r).toMatchObject({ added: 1, scanned: 'later', books: [] });
+    clearInterval(others);
+    await jest.advanceTimersByTimeAsync(5000); // nobody touches anything
+    expect(S.getBooks()).toHaveLength(1);
+  });
+
+  test('copied, but the library cannot be saved: nothing is promised, nothing comes by itself, and the way to try again works', async () => {
+    const { S, I } = open();
+    phone().picked = parts(3);
+    phone().db.fail = true;
+    const r = await done(I.importFromFiles());
+    expect(r).toMatchObject({ added: 3, scanned: 'failed', books: [] });
+    expect(files().filter(f => f.startsWith('Emma/'))).toHaveLength(3); // as the message says: they are copied
+    await jest.advanceTimersByTimeAsync(10_000);
+    phone().db.fail = false;
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(S.getBooks()).toEqual([]);
+    expect(await done(I.scan(true))).toBe('ok'); // Settings, Check the books folder again
+    expect(S.getBooks().map(b => b.parts.length)).toEqual([3]);
+  });
+
+  test('of kinds the iPhone cannot play: taken in, each with the reason; other files are refused with theirs', async () => {
+    const { I } = open();
+    phone().picked = [putOutside('Emma.m4b', { title: 'Emma', duration: 600 }), putOutside('Old.wma', { title: 'Old', duration: 60 }), putOutside('film.m4v', {})];
+    const r = await done(I.importFromFiles());
+    expect(r).toMatchObject({ added: 2, scanned: 'ok', skipped: ['film.m4v: not a kind of file Spokeshelf plays'] });
+    expect(r.cantPlay).toEqual([expect.stringMatching(/^Old\.wma: WMA files can't be played on iPhone\. Convert it/)]);
   });
 });
 
@@ -144,6 +181,62 @@ describe('the story that comes with the app', () => {
     await jest.advanceTimersByTimeAsync(3000);
     expect(files()).toEqual([]);
     expect(S.getBooks()).toEqual([]);
+  });
+
+  test('copied, but the library could not be saved: more taps never make a second copy, and the first one is used', async () => {
+    const { S, I } = open();
+    phone().db.fail = true;
+    for (let tap = 0; tap < 3; tap++) {
+      await expect(done(I.addStory())).rejects.toThrow(I.STORY_WAITING);
+      expect(files()).toEqual([STORY.file]);
+      await jest.advanceTimersByTimeAsync(5000);
+    }
+    phone().db.fail = false;
+    const key = await done(I.addStory());
+    expect(files()).toEqual([STORY.file]);
+    expect(S.getBooks().map(b => b.key)).toEqual([key]);
+    expect(onlyStory(S.getBooks())).toBe(true);
+  });
+
+  test('copied under another name, or unreadable just now: still found, still one copy', async () => {
+    const { S, I } = open();
+    phone().db.fail = true;
+    phone().files.set(`${DOCS}/Mine/Saki.m4a`, { bytes: STORY_BYTES, mtime: 5 });
+    phone().dirs.add(`${DOCS}/Mine`);
+    await expect(done(I.addStory())).rejects.toThrow(I.STORY_WAITING);
+    phone().failOpens = 'Saki.m4a';
+    await expect(done(I.addStory())).rejects.toThrow(I.STORY_WAITING);
+    phone().db.fail = false;
+    await expect(done(I.addStory())).rejects.toThrow(I.STORY_WAITING); // on the shelf, but not yet known as the story
+    phone().failOpens = null;
+    await done(I.addStory());
+    expect(files()).toEqual(['Mine/Saki.m4a']);
+    expect(S.getBooks()).toHaveLength(1);
+  });
+
+  test('another recording of the very same size is not the story: the story is still brought in', async () => {
+    const { S, I } = open();
+    phone().db.fail = true;
+    putFile('Emma.m4a', { title: 'Emma', duration: 60 }, 1);
+    const size = phone().files.get(`${DOCS}/Emma.m4a`)!.bytes.length;
+    putFile('Emma.m4a', { title: 'Emma', duration: 60 }, 1 + STORY.size - size);
+    await expect(done(I.addStory())).rejects.toThrow(I.STORY_WAITING);
+    expect(files().sort()).toEqual(['Emma.m4a', STORY.file]);
+    phone().db.fail = false;
+    await done(I.addStory());
+    expect(S.getBooks()).toHaveLength(2);
+  });
+
+  test('left for another app as it arrives: said to be coming, and it is there on return', async () => {
+    mockTagMs.each = 500;
+    const { S, I } = open();
+    const adding = I.addStory();
+    for (let i = 0; !files().includes(STORY.file) && i < 200; i++) await jest.advanceTimersByTimeAsync(10);
+    appGoes('background');
+    await expect(done(adding)).rejects.toThrow(I.STORY_COMING);
+    appGoes('active');
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(onlyStory(S.getBooks())).toBe(true);
   });
 
   test('the app closed half way through the copy: no half book, and the story can be asked for again', async () => {
