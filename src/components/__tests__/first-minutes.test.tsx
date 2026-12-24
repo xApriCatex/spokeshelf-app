@@ -66,7 +66,7 @@ const told = (title: string, words: unknown) => expect(said).toHaveBeenCalledWit
 
 beforeEach(() => {
   jest.clearAllMocks();
-  said = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  said = jest.spyOn(Alert, 'alert').mockImplementation((_title, _words, buttons) => buttons?.[0].onPress?.()); // read, and closed at once
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   noteTrouble();
   mockAsked.n = 0; mockFocus.on = true; mockFocus.set.clear();
