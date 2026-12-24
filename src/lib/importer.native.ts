@@ -8,16 +8,19 @@
 import { useSyncExternalStore } from 'react';
 import { requireOptionalNativeModule } from 'expo';
 import { AppState } from 'react-native';
+import { Asset } from 'expo-asset';
 import { Directory, File, Paths } from 'expo-file-system';
 
 import { extOf, freeName, kindOf, safeName, whyNot } from './formats';
-import { type Book, sortKey, type Track } from './library';
+import { type Book, bookKeyOf, sortKey, type Track } from './library';
+import { limited } from './limited';
 import { newId } from './model';
 import { covers, dirUri, shelf } from './paths.native';
 import { placePending, STILL_MOVING } from './player.native';
 import { bookFolder, coverName, freshen, PRINT_BYTES, printOf, printStart, reconcile, replacedRecording, sameRecording, wanted, type Found } from './scan';
 import { loadProblem, trackIndexUnreadable } from './db';
-import { applyScan, forgetDeletedParts, getData, libraryUnreadable, savingBlocked, setFlash } from './store';
+import { applyScan, forgetDeletedParts, getBook, getBooks, getData, libraryUnreadable, READ_FAILED, savingBlocked, setFlash } from './store';
+import { isStoryBook, STORY } from './story';
 import { readTags } from './tags';
 import { waitForFile } from './file-wait';
 import { AppError, errorWords } from './error-words';
@@ -184,6 +187,22 @@ export function scan(fresh = false): Promise<ScanOutcome> {
   return running;
 }
 
+/**
+ * The scan after this app itself put files in (or took them out of) the folder. The phone reports that as a change to
+ * the folder about a tenth of a second later (expo-file-system's FileSystemWatcher.swift), which stops a scan already
+ * running: a first import then said to go and look in Settings, though the book was coming. So it looks again until the
+ * folder has kept still for one whole scan.
+ */
+async function scanSettled(): Promise<ScanOutcome> {
+  for (let tries = 1; ; tries++) {
+    const version = folderVersion;
+    const outcome = await scan();
+    // Left the app: coming back scans by itself. Nothing changed: the folder really couldn't be read.
+    if (outcome !== 'failed' || !foreground || folderVersion === version || tries >= 20) return outcome;
+    await new Promise(r => setTimeout(r, 250));
+  }
+}
+
 const BATCH = 25;
 
 async function scanOnce(fresh: boolean): Promise<ScanOutcome> {
@@ -332,20 +351,22 @@ let importing: Promise<unknown> = Promise.resolve();
 let clearedStaging = false;
 export async function importFromFiles(): Promise<Imported> {
   const picked = await pickAudio();
-  if (!picked?.length) return { added: 0, skipped: [], scanned: 'ok' };
+  if (!picked?.length) return nothingAdded();
   // One import at a time: they share the hidden folder and the names they pick, so a second waits for the first.
   const run = importing.then(async (): Promise<Imported> => {
     const result = await waitForFile(async (cancelled, finish) => {
       try { return await copyIn(picked, cancelled, finish); }
       finally { discardCopies(picked); }
     });
-    return result ?? { added: 0, skipped: [], scanned: 'ok' };
+    return result ?? nothingAdded();
   });
   importing = run.catch(() => undefined);
   return run;
 }
 
-export type Imported = { added: number; skipped: string[]; scanned: ScanOutcome };
+/** `books`: the books on the shelf now that these files are in, by key (empty while the shelf couldn't take them yet). */
+export type Imported = { added: number; skipped: string[]; scanned: ScanOutcome; books: string[] };
+const nothingAdded = (): Imported => ({ added: 0, skipped: [], scanned: 'ok', books: [] });
 
 export const PICKER_FAILED = "The Files app couldn't open just now. Nothing was imported. Try again in a moment.";
 type NativePicker = { pickFileAsync?: (o: object) => Promise<{ uri: string } | { uri: string }[]> };
@@ -420,7 +441,7 @@ async function sortIntoBooks(files: File[]): Promise<Pile[]> {
 }
 
 async function copyIn(result: File[], cancelled = () => false, finish = () => {}): Promise<Imported> {
-  const stopped: Imported = { added: 0, skipped: [], scanned: 'ok' };
+  const stopped = nothingAdded();
   // Each copy goes into a hidden folder the scan never reads and is moved into place only once complete, so a
   // half-copied file is never listed, and a copy that fails (a full phone) is reported, not counted.
   // A late copy must never write into, or remove, the next import's staging folder.
@@ -445,6 +466,7 @@ async function copyIn(result: File[], cancelled = () => false, finish = () => {}
   incoming.create({ intermediates: true, idempotent: true });
   const copied: { part: File; name: string; folder: string | null }[] = [];
   let added = 0;
+  const keys = new Set<string>();
   try {
     for (const [n, pile] of piles.entries()) {
       const folder = pile.loose ? null : bookFolder(pile.album, pile.files.map(f => f.name), rootNames);
@@ -475,6 +497,7 @@ async function copyIn(result: File[], cancelled = () => false, finish = () => {}
         const dest = folder ? new Directory(shelf(), folder) : shelf();
         if (folder) dest.create({ intermediates: true, idempotent: true });
         await part.move(new File(dest, name)); added++;
+        keys.add(bookKeyOf((folder ? `${folder}/${name}` : name).normalize('NFC')));
       } catch (e) {
         console.warn('import move', e);
         skipped.push(`${name}: couldn't be copied (the phone may be full)`);
@@ -483,8 +506,48 @@ async function copyIn(result: File[], cancelled = () => false, finish = () => {}
   } finally {
     try { incoming.delete(); } catch { /* cleared at the next import */ }
   }
-  const scanned = added ? await scan() : 'ok';
-  return { added, skipped, scanned };
+  const scanned = added ? await scanSettled() : 'ok';
+  return { added, skipped, scanned, books: [...keys].filter(k => getBook(k)) };
+}
+
+// ---- the short story that comes with the app (story.ts) ----
+export const STORY_FAILED = "The story couldn't be put on your shelf. The phone may be full. Try again in a moment.";
+const STORY_MS = 20_000;
+let storyRun: Promise<string> | null = null;
+
+/** Puts the story in the books folder, once, and returns its book's key. Throws in plain words if it can't. */
+export function addStory(): Promise<string> {
+  return storyRun ??= putStory().finally(() => { storyRun = null; });
+}
+
+async function putStory(): Promise<string> {
+  if (libraryUnreadable() || trackIndexUnreadable()) throw new AppError(READ_FAILED);
+  const shelved = () => getBooks().find(isStoryBook)?.key;
+  await scanSettled(); // one already in the folder is used, never a second copy
+  const there = shelved();
+  if (there) return there;
+  // In turn with imports: they share the hidden folder and the names they pick.
+  const run = importing.then(() => limited(async gaveUp => {
+    const { localUri } = await Asset.fromModule(require('../../assets/story/the-open-window.m4a')).downloadAsync();
+    if (!localUri) throw new Error('the story is not in this copy of the app');
+    const incoming = new Directory(shelf(), '.incoming', newId());
+    incoming.create({ intermediates: true, idempotent: true });
+    try {
+      const part = new File(incoming, STORY.file);
+      await new File(localUri).copy(part);
+      if (gaveUp()) return false;
+      if (part.size !== STORY.size) throw new Error('the story was not copied whole');
+      await part.move(new File(shelf(), freeName(STORY.file, shelf().list().map(i => i.name))));
+      return true;
+    } finally {
+      try { incoming.delete(); } catch { /* cleared at the next import */ }
+    }
+  }, false, STORY_MS));
+  importing = run.catch(() => undefined);
+  if (await run) await scanSettled();
+  const key = shelved();
+  if (!key) throw new AppError(STORY_FAILED);
+  return key;
 }
 
 /**
@@ -569,7 +632,7 @@ export async function deleteBookFiles(b: Book): Promise<ScanOutcome> {
       try { const d = new Directory(shelf(), ...dirs.slice(0, n)); if (d.exists && !d.list().length) d.delete(); } catch { /* kept */ }
     }
   }
-  const out = await scan();
+  const out = await scanSettled();
   if (changed) throw new AppError(`${changed === 1 ? 'One file' : `${changed} files`} of this book changed just now and ${changed === 1 ? 'was' : 'were'} kept. Look at the book again, then delete it if you still want to.`);
   if (failed) throw new AppError(`${failed === 1 ? 'One file' : `${failed} files`} of this book couldn't be deleted. Try again, or delete it in the Files app.`);
   return out;
