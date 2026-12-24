@@ -13,7 +13,7 @@ on:
 jobs:
   robot:
     runs-on: xcode-27
-    timeout-minutes: 70  # measured 38 min (build ~15 + robot with the 7-minute sleep-timer watch), 2026-11-28; a hung run stops here
+    timeout-minutes: 130  # one try is about 50 min with the compile; run 51526080488 was cut at 70 in its second try (the first lost the simulator)
     env:
       CI: "1"
     steps:

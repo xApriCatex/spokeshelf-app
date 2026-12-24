@@ -5,14 +5,18 @@ appId: app.spokeshelf
 name: A rating is asked for on pausing after five minutes
 ---
 - launchApp
+# From the bar above the tabs into the player. (Resume on the book's own page plays there, without opening the player, when the
+# book is the one loaded; a pause on that page is no moment for a rating.)
 - extendedWaitUntil:
-    visible: "Harbour Lights, by Unknown author.*"
+    visible: "Playing: Harbour Lights"
     timeout: 60000
-- tapOn: "Harbour Lights, by Unknown author.*"
+- tapOn: "Playing: Harbour Lights"
 - extendedWaitUntil:
-    visible: "Resume"
+    visible: "Forward 30 seconds"
     timeout: 15000
-- tapOn: "Resume"
+- tapOn:
+    text: "Play"
+    leftOf: "Forward 30 seconds"
 - extendedWaitUntil:
     visible: "Pause"
     timeout: 20000
@@ -22,7 +26,9 @@ name: A rating is asked for on pausing after five minutes
     timeout: 330000
     optional: true
 - assertNotVisible: "Not Now"
-- tapOn: "Pause"
+- tapOn:
+    text: "Pause"
+    leftOf: "Forward 30 seconds"
 - extendedWaitUntil:
     visible: "Not Now"
     timeout: 15000

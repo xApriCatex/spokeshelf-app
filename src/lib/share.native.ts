@@ -43,7 +43,7 @@ export const READ_FAILED = "Spokeshelf couldn't read that file. Nothing was chan
 /**
  * What the backup picker offers, as MIME types (see PICK_TYPES in importer.native.ts): every file. A backup that came back by
  * mail or through another app may no longer count as JSON on this phone and must not be greyed out; a file that is no backup is
- * refused in words. Until 1.1.1 "public.json" stood here too, Apple's own name, which is no MIME type and did nothing.
+ * refused in words. Until 1.1.1 "public.json" stood here too: Apple's own name, no MIME type, so iOS dropped it.
  */
 export const BACKUP_TYPES = ['*/*'];
 

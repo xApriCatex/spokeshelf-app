@@ -167,15 +167,12 @@ python3 "$HERE/check_sleep.py" --selftest || { echo "ROBOT RUN FAILED: check_sle
 FLOWS="01-first-run 02-book-found-and-play 03-sleep-timer-set 04-stopped-by-timer 05-place-after-restart 05b-rating-when-paused 06-pro-locked 07-delete-book 08-story 09-import-picker"
 FAILED=0
 # Every kind of file the app plays must be free to choose in the Files window. iOS itself is asked, with the lists read from the
-# code (pickers.test.ts checks that they can be). First, only shown: what the list of 1.1.1 came to.
+# code (pickers.test.ts checks that they can be).
 code_list() { sed -n "s/^export const $2 = \[\(.*\)\].*;\$/\1/p" "$HERE/../src/lib/$1" | tr -d "' "; }
 PROBE="$(mktemp -d)/picker_types"
 if xcrun --sdk iphonesimulator swiftc -target "$(uname -m)-apple-ios17.0-simulator" "$HERE/picker_types.swift" -o "$PROBE" 2> "$OUT/picker-types-build.txt"; then
-  PLAYS="$(code_list formats.ts PLAYABLE)"
-  echo "==== the Files window, as 1.1.1 asked for it (shown only) ===="
-  xcrun simctl spawn "$UDID" "$PROBE" "public.audio,public.mp3,public.mpeg-4-audio,com.apple.m4a-audio,com.apple.protected-mpeg-4-audio,com.audible.aa-audiobook,org.xiph.flac,com.microsoft.waveform-audio,public.aiff-audio" "$PLAYS" 2>&1
-  echo "==== the Files window, as the app asks for it now ===="
-  xcrun simctl spawn "$UDID" "$PROBE" "$(code_list importer.native.ts PICK_TYPES)" "$PLAYS" "$(code_list formats.ts UNPLAYABLE),$(code_list formats.ts PROTECTED)" \
+  echo "==== what the Files window lets people choose ===="
+  xcrun simctl spawn "$UDID" "$PROBE" "$(code_list importer.native.ts PICK_TYPES)" "$(code_list formats.ts PLAYABLE)" "$(code_list formats.ts UNPLAYABLE),$(code_list formats.ts PROTECTED)" \
     "$(python3 -c "import json, sys; print(','.join(json.load(open(sys.argv[1]))['expo']['ios']['infoPlist']['CFBundleDocumentTypes'][0]['LSItemContentTypes']))" "$HERE/../app.json")" 2>&1 ||
     { echo "FAILED: the Files window greys out audiobooks the app can play"; FAILED=1; }
 else echo "FAILED: the check of the Files window could not be built"; head -5 "$OUT/picker-types-build.txt"; FAILED=1; fi
@@ -208,17 +205,22 @@ for F in $FLOWS; do
       FILES="$(on_my_iphone)" && cp "$HERE/files/$PICKED" "$FILES/" ||
         { echo "FAILED: no On My iPhone folder in this simulator, so the Files window has nothing to show"; FAILED=1; continue; } ;;
   esac
-  for TRY in 1 2; do
+  # The phone closes the app, not the robot: in run 51526080488 the robot's own "stop the app" at the start of 07 brought down
+  # its helper on the phone, with the app fine on the screen (Cratebox saw the same). 03 and 04 need the app as it is.
+  close_app() { case "$F" in 01-*|03-*|04-*) ;; *) xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1; sleep 3 ;; esac; }
+  close_app
+  for TRY in 1 2 3; do
     maestro --device "$UDID" test "$FLOW" \
       --test-output-dir="$OUT/$F" --debug-output="$OUT/$F/debug" --flatten-debug-output \
       --format=JUNIT --output="$OUT/$F.xml" 2>&1 | tee "$OUT/$F.console"
     CODE=${PIPESTATUS[0]}  # the console is kept: a driver that never starts leaves its words only there
     # Maestro's own helper on the phone dying (the phone still up, "Device became unreachable") is the robot's fault,
-    # not the app's: that one flow runs once more and its second result counts (run 46105339373: flow 07 never started).
-    if [ $CODE -ne 0 ] && [ $TRY = 1 ] && { grep -rqs -e "DeviceUnreachableException" -e "Device became unreachable" -e "IOSDriverTimeoutException" -e "iOS driver not ready in time" "$OUT/$F" "$OUT/$F.console" || python3 "$HERE/blank_view.py" "$OUT/$F"; } \
+    # not the app's: that one flow runs again, twice at most, and its last result counts (run 46105339373: flow 07 never started).
+    if [ $CODE -ne 0 ] && [ $TRY -lt 3 ] && { grep -rqs -e "DeviceUnreachableException" -e "Device became unreachable" -e "IOSDriverTimeoutException" -e "iOS driver not ready in time" "$OUT/$F" "$OUT/$F.console" || python3 "$HERE/blank_view.py" "$OUT/$F"; } \
        && xcrun simctl list devices | grep "$UDID" | grep -q "(Booted)"; then
-      echo "ROBOT DRIVER DIED during $F (the phone is still up): running $F once more; first try kept in $F-driver-died"
-      mv "$OUT/$F" "$OUT/$F-driver-died"; mv "$OUT/$F.xml" "$OUT/$F-driver-died.xml" 2>/dev/null
+      echo "ROBOT DRIVER DIED during $F (the phone is still up): running $F once more; try $TRY kept in $F-driver-died-$TRY"
+      mv "$OUT/$F" "$OUT/$F-driver-died-$TRY"; mv "$OUT/$F.xml" "$OUT/$F-driver-died-$TRY.xml" 2>/dev/null
+      close_app; sleep 10
       continue
     fi
     break

@@ -1,7 +1,7 @@
 /* eslint-disable import/first -- jest.mock must run before the imports */
 // What the two file pickers are asked to offer. Expo's iOS code reads every name as a MIME type; Apple's own type names
-// ("public.audio") are none, and greyed every audiobook out until 1.1.1. Whether iOS then offers each kind of file is asked
-// of iOS itself in the robot run (e2e/picker_types.swift), which reads PICK_TYPES and PLAYABLE from the code as below.
+// ("public.audio") are none, and iOS drops them without a word. Whether iOS then offers each kind of file is asked of iOS
+// itself in the robot run (e2e/picker_types.swift), which reads PICK_TYPES and PLAYABLE from the code as below.
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
@@ -39,8 +39,8 @@ test.each([
 test('the Import button hands exactly that list to the picker, for several files at once', async () => {
   await importFromFiles();
   expect(mockFiles).toHaveBeenCalledWith({ multipleFiles: true, mimeTypes: PICK_TYPES });
-  // Any audio at all, so no kind is forgotten; .mp4 counts as a film on iOS.
-  expect(PICK_TYPES).toEqual(expect.arrayContaining(['audio/*', 'video/mp4']));
+  // Every file: a book is never greyed out for what the app it lies in calls it.
+  expect(PICK_TYPES).toContain('*/*');
 });
 
 test('a backup can be chosen whatever the phone takes it for', async () => {

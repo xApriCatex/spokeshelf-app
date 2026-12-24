@@ -349,13 +349,14 @@ export function tidyCovers() {
 }
 
 /**
- * What the Files picker lets people choose, as MIME types: the only names Expo's iOS side reads (FilePickingUtils.swift).
- * "audio/*" becomes Apple's own "any audio", which takes in every kind Spokeshelf plays (.m4b has a type of its own, under it)
- * but .mp4, which counts as a film there and so is named too. The robot run asks iOS itself about every kind in PLAYABLE
- * (e2e/picker_types.swift). Until 1.1.1 this held Apple's type names ("public.audio"): read as MIME types iOS knows none of
- * them and makes up types no real file has, which leaves every audiobook in the picker greyed out.
+ * What the Files picker lets people choose, as MIME types: the only names Expo's iOS side reads (FilePickingUtils.swift). Every
+ * file, on purpose: what a file counts as is said by the app it lies in (Google Drive, Dropbox), and a book it calls plain data
+ * would be greyed out without a word. What Spokeshelf can't take or play is told with its reason after the choice (copyIn).
+ * Until 1.1.1 this held Apple's type names ("public.audio"). None is a MIME type, so iOS dropped them all and Expo then offered
+ * every file, by luck: asked of iOS 27.2 in robot run 51526080488 (e2e/picker_types.swift). "audio/*" with "video/mp4" would
+ * cover every kind in PLAYABLE too, but only where a file is known by its ending.
  */
-export const PICK_TYPES = ['audio/*', 'video/mp4'];
+export const PICK_TYPES = ['*/*'];
 
 /**
  * The Files app picker. Picked files are copied into Spokeshelf's own folder (the original stays where it was), then
