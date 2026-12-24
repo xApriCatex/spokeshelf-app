@@ -65,6 +65,7 @@ let said: jest.SpyInstance; // each test's own: restoreMocks takes a spy off aga
 beforeEach(() => {
   jest.clearAllMocks();
   said = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  jest.spyOn(console, 'warn').mockImplementation(() => {});
   noteTrouble();
   mockAsked.n = 0; mockFocus.on = true; mockFocus.set.clear();
   Object.assign(mockNow, { key: null, playing: false }); mockNow.set.clear();

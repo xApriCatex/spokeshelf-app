@@ -1,0 +1,35 @@
+# Someone with no audiobook files: from the empty library, one tap plays the short story that comes with the app, and the
+# way to a book of their own stays on the shelf under it. run.sh then checks the file, the library and the moving place.
+appId: app.spokeshelf
+name: The story that comes with the app plays
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "Hear a short story"
+    timeout: 60000
+- assertVisible: "Import from Files"
+- assertVisible: "The Open Window by Saki, 8 minutes.*"
+- scrollUntilVisible:
+    element: "Open librivox.org"
+    direction: DOWN
+    timeout: 15000
+- scrollUntilVisible:
+    element: "Hear a short story"
+    direction: UP
+    timeout: 15000
+- tapOn: "Hear a short story"
+- extendedWaitUntil:
+    visible: "Pause"
+    timeout: 30000
+- assertVisible: "The Open Window"
+- waitForAnimationToEnd:
+    timeout: 5000
+- takeScreenshot: 12-story-playing
+- tapOn: "Close"
+- extendedWaitUntil:
+    visible: "Now a book of your own"
+    timeout: 15000
+- assertVisible: "The Open Window, by Saki, .*"
+- assertVisible: "Import from Files"
+- assertNotVisible: "Hear a short story"
+- takeScreenshot: 13-library-with-story

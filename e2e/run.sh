@@ -123,7 +123,7 @@ check_rows() {
 # The saved place in the one book, in seconds (empty if none).
 place() { sql "select json_extract(json, '\$.at') from progress" | tr -d ';'; }
 
-# A book as a person would copy it in: one folder, one 9-minute audio file (a quiet tone, so the player has real
+# A book as a person would copy it in: one folder, one 25-minute audio file (a quiet tone, so the player has real
 # sound to play), straight into Spokeshelf's folder (On My iPhone > Spokeshelf). The app finds it at the next launch.
 make_book() {
   local DATA DIR
@@ -132,7 +132,7 @@ make_book() {
   mkdir -p "$DIR"
   python3 - "$DIR/$BOOK.wav" <<'PY'
 import math, struct, sys, wave
-rate, secs = 8000, 900  # 15 min: on a slow Mac the timer was set 296 s in, and a 9-minute book ended before it
+rate, secs = 8000, 1500  # 25 min: on a slow Mac the timer was set 296 s in; it runs 5 min, and flow 05b hears 5.5 more
 with wave.open(sys.argv[1], "wb") as w:
     w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
     one = b"".join(struct.pack("<h", int(1500 * math.sin(2 * math.pi * 220 * i / rate))) for i in range(rate))
@@ -146,7 +146,7 @@ PY
 python3 "$HERE/check_sleep.py" --selftest || { echo "ROBOT RUN FAILED: check_sleep.py misjudged its samples"; exit 1; }
 
 # The flows, in order (APP-CHECKLIST 43ag): every one must exist and run, and a flow file not in this list fails.
-FLOWS="01-first-run 02-book-found-and-play 03-sleep-timer-set 04-stopped-by-timer 05-place-after-restart 06-pro-locked 07-delete-book"
+FLOWS="01-first-run 02-book-found-and-play 03-sleep-timer-set 04-stopped-by-timer 05-place-after-restart 05b-rating-when-paused 06-pro-locked 07-delete-book 08-story"
 FAILED=0
 STOPPED_AT=""
 for X in "$HERE"/flows/*.yaml; do
@@ -226,8 +226,8 @@ for F in $FLOWS; do
         echo "FAILED: the saved place did not move while playing"; FAILED=1; break
       fi ;;
     03-*)
-      # The proof the listing leans on: watched from outside the app for 7 minutes while it is in the background.
-      echo "Watching the saved place for 7 minutes with the app in the background..."
+      # The proof the listing leans on: watched from outside the app for nearly 8 minutes while it is in the background.
+      echo "Watching the saved place for nearly 8 minutes with the app in the background..."
       # The clock starts when the screen first said "5 min left" (the screenshot is taken right then), not when the
       # flow finished: the first run measured from the flow's end and its stop landed at 282 s, near the window's edge.
       SHOT="$(find "$OUT/03-sleep-timer-set" -name '05-sleep-timer-set.png' | head -1)"
@@ -238,7 +238,8 @@ for F in $FLOWS; do
       fi
       echo "Timer set $(python3 -c "import time, sys; print(round(time.time() - float(sys.argv[1]), 1))" "$T0") s before the first sample"
       : > "$OUT/sleep-samples.txt"
-      for _ in $(seq 1 43); do
+      # 46 samples: at least 2 min 20 s pass after the stop, so flow 04 comes back after the rating moment (2 min) is over.
+      for _ in $(seq 1 46); do
         # The clock is read on both sides of the place: on a busy Mac one read has taken 20-40 s, and a time taken only
         # before it made an on-time stop look 30 s early (run 46173138341).
         T=$(python3 -c "import time, sys; print(round(time.time() - float(sys.argv[1]), 1))" "$T0")
@@ -258,7 +259,10 @@ for F in $FLOWS; do
       [ -n "$STOPPED_AT" ] || { echo "FAILED: no saved place after the timer"; FAILED=1; } ;;
     05-*)
       # The very place kept when play stopped, after the app was closed and opened again.
-      check_rows "kept the place across a restart" "$STOPPED_AT;" "select json_extract(json, '\$.at') from progress" || FAILED=1 ;;
+      check_rows "kept the place across a restart" "$STOPPED_AT;" "select json_extract(json, '\$.at') from progress" || FAILED=1
+      check_rows "shows no rating asked for on opening" "0;" "select value from setting where key = 'rateAsked'" || FAILED=1 ;;
+    05b-*)
+      check_rows "shows one rating asked for, on the pause" "1;" "select value from setting where key = 'rateAsked'" || FAILED=1 ;;
     06-*)
       # Looking at Pro changes nothing: the theme is still the free one.
       check_rows "did not switch to a Pro theme" "0;" "select count(*) from setting where key = 'theme' and value like '%night%'" || FAILED=1 ;;
@@ -267,6 +271,16 @@ for F in $FLOWS; do
       LEFT="$(find "$(container)/Documents" -name '*.wav' -type f 2>/dev/null)"
       if [ -n "$LEFT" ]; then echo "FAILED: the book's file survived Delete: $LEFT"; FAILED=1
       else echo "Files: the book's audio file is gone from Spokeshelf's folder (ok)"; fi ;;
+    08-*)
+      check_rows "holds the story, once" "1|The Open Window.m4a|3775239;" "select count(*), max(file), max(size) from track" || { FAILED=1; continue; }
+      SIZE="$(wc -c < "$(container)/Documents/The Open Window.m4a" 2>/dev/null | tr -d ' ')"
+      if [ "$SIZE" = 3775239 ]; then echo "Files: the whole story is in Spokeshelf's folder (ok)"
+      else echo "FAILED: the story's file is '${SIZE:-missing}' bytes, not 3775239"; FAILED=1; fi
+      A="$(place)"; sleep 12; B="$(place)"
+      echo "The story's saved place while playing: ${A:-none} s, then ${B:-none} s 12 s later"
+      if python3 -c "import sys; a, b = (float(x or -1) for x in sys.argv[1:]); sys.exit(0 if b > a + 3 else 1)" "$A" "$B"; then
+        echo "The story plays: its saved place moves (ok)"
+      else echo "FAILED: the story's saved place did not move"; FAILED=1; fi ;;
   esac
 done
 

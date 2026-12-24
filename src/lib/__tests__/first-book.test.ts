@@ -18,7 +18,7 @@ jest.mock('../tags', () => ({ readTags: async (h: { __bytes?: Uint8Array }, name
   return jest.requireActual('../../../test-support/native-fakes').fakeReadTags(h, name);
 } }));
 
-import { appGoes, DOCS, hasFile, phone, putFile, putOutside, releaseWrites, resetPhone, ROOT } from '../../../test-support/native-fakes';
+import { appGoes, DOCS, phone, putFile, putOutside, releaseWrites, resetPhone, ROOT } from '../../../test-support/native-fakes';
 import { isStoryBook, onlyStory, STORY } from '../story';
 
 const STORY_BYTES = new Uint8Array(readFileSync(join(__dirname, '../../../assets/story/the-open-window.m4a')));

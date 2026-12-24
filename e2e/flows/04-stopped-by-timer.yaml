@@ -10,4 +10,11 @@ name: The timer stopped play
 - assertNotVisible: "Pause"
 - assertVisible: "Sleep"
 - assertNotVisible: ".*min left"
+# The five minutes were heard, but the timer stopped them over two minutes ago with the app off screen: that moment
+# for Apple's rating prompt has passed, and it must not come up now.
+- extendedWaitUntil:
+    visible: "Not Now"
+    timeout: 6000
+    optional: true
+- assertNotVisible: "Not Now"
 - takeScreenshot: 06-stopped-by-timer

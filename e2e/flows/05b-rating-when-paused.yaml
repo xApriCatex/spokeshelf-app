@@ -1,0 +1,38 @@
+# Five minutes of the book heard, then paused in the player: that is when Apple's rating prompt is asked for, once.
+# run.sh then checks that the app wrote down one ask. The prompt itself is Apple's and may not be drawn; when it is, the
+# robot says Not Now, as a person would.
+appId: app.spokeshelf
+name: A rating is asked for on pausing after five minutes
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "Harbour Lights, by Unknown author.*"
+    timeout: 60000
+- tapOn: "Harbour Lights, by Unknown author.*"
+- extendedWaitUntil:
+    visible: "Resume"
+    timeout: 15000
+- tapOn: "Resume"
+- extendedWaitUntil:
+    visible: "Pause"
+    timeout: 20000
+# Nothing says these words: this only lets the book play for five and a half minutes.
+- extendedWaitUntil:
+    visible: "Five and a half minutes of listening"
+    timeout: 330000
+    optional: true
+- assertNotVisible: "Not Now"
+- tapOn: "Pause"
+- extendedWaitUntil:
+    visible: "Not Now"
+    timeout: 15000
+    optional: true
+- takeScreenshot: 11-rating-when-paused
+- runFlow:
+    when:
+      visible: "Not Now"
+    commands:
+      - tapOn: "Not Now"
+- extendedWaitUntil:
+    visible: "Play"
+    timeout: 15000
