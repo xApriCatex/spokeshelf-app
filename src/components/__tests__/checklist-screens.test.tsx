@@ -27,7 +27,7 @@ const mockBook = () => books([{
   file: 'book.mp3', id: 'audio', size: 200, title: 'A book', artist: null, album: null, albumArtist: null, trackNo: null,
   discNo: null, year: null, genre: null, duration: 100, art: null, playable: true, addedAt: 1,
 }]);
-jest.mock('expo-router', () => ({
+jest.mock('expo-router', () => ({ usePathname: () => '/',
   DefaultTheme: { colors: {} }, DarkTheme: { colors: {} },
   ThemeProvider: ({ children }: { children: ReactElement }) => children,
   Stack: Object.assign(() => mockRoute, { Screen: () => null }), useLocalSearchParams: () => ({ key: 'book' }),

@@ -1,4 +1,4 @@
-import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { View } from 'react-native';
@@ -9,9 +9,11 @@ import { Notices } from '@/components/notices';
 import { runHeaderAction, useHeaderLabel } from '@/lib/header';
 
 import { scan, tidyCovers, watchFolder } from '@/lib/importer';
-import { startPlayer } from '@/lib/player';
+import { getNow, startPlayer } from '@/lib/player';
 import { startPro } from '@/lib/pro';
 import { sweepShares } from '@/lib/share';
+import { savingBlocked } from '@/lib/store';
+import { onPage, watchZone } from '@/lib/zone-watch';
 import { F, useC } from '@/theme';
 
 // A screen that throws while drawing shows "couldn't show this screen" with Try again, never a blank app (43dc).
@@ -37,6 +39,10 @@ export default function RootLayout() {
     void scan().then(tidyCovers).catch(() => undefined);
     return stopWatch;
   }, []);
+  // On return in another time zone the app starts afresh (43hx).
+  const path = usePathname();
+  useEffect(() => { onPage(path); }, [path]);
+  useEffect(() => watchZone(() => !getNow().playing && !savingBlocked()), []);
   const base = c.scheme === 'dark' ? DarkTheme : DefaultTheme;
   const theme = { ...base, colors: { ...base.colors, background: c.bg, card: c.bg, text: c.text, border: c.line, primary: c.accent } };
   const pushed = { headerShown: true, headerStyle: { backgroundColor: c.bg }, headerTintColor: c.text, headerShadowVisible: false,

@@ -1,6 +1,7 @@
 import { ActionSheetIOS, Alert, Platform } from 'react-native';
 
 import { noteOpen } from '@/lib/rate';
+import { holding } from '@/lib/stay';
 
 // Every one of these says when it opens and when it is closed (rate.ts): Apple's rating prompt never lands on top of it, also
 // when the sleep timer stops the book under it.
@@ -41,12 +42,12 @@ export function menu(title: string, items: MenuItem[]) {
 
 /** One line of text from the user (a bookmark note). Resolves null on Cancel. iOS only has a text prompt; elsewhere the default is used. */
 export function ask(title: string, message: string, ok: string, value = ''): Promise<string | null> {
-  return new Promise(resolve => {
+  return holding(() => new Promise<string | null>(resolve => {
     if (Platform.OS !== 'ios') { resolve(value || title); return; }
     const closed = noteOpen();
     Alert.prompt(title, message, [
       { text: 'Cancel', style: 'cancel', onPress: () => { closed(); resolve(null); } },
       { text: ok, onPress: (v?: string) => { closed(); resolve(v ?? ''); } },
     ], 'plain-text', value);
-  });
+  }));
 }

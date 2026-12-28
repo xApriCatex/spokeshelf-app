@@ -24,6 +24,7 @@ import { storyFile } from './story-file';
 import { readTags } from './tags';
 import { waitForFile } from './file-wait';
 import { AppError, errorWords } from './error-words';
+import { holding } from './stay';
 
 // ---- progress the screens can show ("Adding files: 120 of 400") ----
 /** `checked`: the first look at the folder since launch has finished, so a file missing now is really gone. */
@@ -180,7 +181,7 @@ export function scan(fresh = false): Promise<ScanOutcome> {
     againFresh ||= fresh;
     return running;
   }
-  running = (async () => {
+  running = holding(async () => {
     let outcome: ScanOutcome;
     do {
       again = false;
@@ -189,7 +190,7 @@ export function scan(fresh = false): Promise<ScanOutcome> {
       againFresh = false;
     } while (again);
     return outcome;
-  })().finally(() => { running = null; setProgress({ checked: true, busy: false }); });
+  }).finally(() => { running = null; setProgress({ checked: true, busy: false }); });
   return running;
 }
 
@@ -364,7 +365,8 @@ export const PICK_TYPES = ['*/*'];
  */
 let importing: Promise<unknown> = Promise.resolve();
 let clearedStaging = false;
-export async function importFromFiles(): Promise<Imported> {
+export const importFromFiles = () => holding(takeFromFiles);
+async function takeFromFiles(): Promise<Imported> {
   const picked = await pickAudio();
   if (!picked?.length) return nothingAdded();
   // One import at a time: they share the hidden folder and the names they pick, so a second waits for the first.
@@ -538,7 +540,7 @@ let storyRun: Promise<string> | null = null;
 
 /** Puts the story in the books folder, once, and returns its book's key. Throws in plain words if it can't. */
 export function addStory(): Promise<string> {
-  return storyRun ??= putStory().finally(() => { storyRun = null; });
+  return storyRun ??= holding(putStory).finally(() => { storyRun = null; });
 }
 
 /**
@@ -596,7 +598,8 @@ async function putStory(): Promise<string> {
  * own folder (iOS's Documents/Inbox copy) is moved in by the scan; one opened where it lies is copied in like a picked
  * file, and the original stays where it was. Says in plain words how it went.
  */
-export async function importOpened(uri: string): Promise<void> {
+export const importOpened = (uri: string) => holding(() => takeOpened(uri));
+async function takeOpened(uri: string): Promise<void> {
   try {
     if (uri.startsWith(shelf().uri)) { await scan(); return; }
     const run = importing.then(() => copyIn([new File(uri)]));
@@ -622,7 +625,8 @@ const isFileOf = (f: File, t: Track) => f.exists && (f.size ?? -1) === t.size &&
  * file is checked again right before it goes, so a book swapped in at the same path is never deleted in its place.
  * Throws in plain words if anything changed (nothing deleted) or a file couldn't be deleted.
  */
-export async function deleteBookFiles(b: Book): Promise<Settled> {
+export const deleteBookFiles = (b: Book) => holding(() => deleteBookFilesNow(b));
+async function deleteBookFilesNow(b: Book): Promise<Settled> {
   const version = folderVersion;
   const check = () => {
     if (!foreground || version !== folderVersion) throw new AppError(CANT_CHECK);
