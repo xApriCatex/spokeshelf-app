@@ -2,7 +2,7 @@
 // (speed, sleep timer, bookmark, chapters).
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { attempt } from '@/components/attempt';
@@ -16,6 +16,7 @@ import { chapterAt, fmtLength, fmtTime, partAt, sleepMinutesLeft } from '@/lib/l
 import * as P from '@/lib/player';
 import { skipIcon } from '@/lib/skip-icon';
 import { usePro } from '@/lib/pro';
+import { goBack, jump, useWayBack } from '@/lib/way-back';
 import { addBookmark, ownSpeedOn, setFlash, skipLengths, useBooks, useData } from '@/lib/store';
 import { F, S, themed, useC } from '@/theme';
 
@@ -28,6 +29,7 @@ export default function NowPlaying() {
 
 function Player() {
   const st = useSt();
+  const c = useC();
   const now = P.useNow();
   const { settings } = useData();
   const { pro } = usePro();
@@ -39,6 +41,7 @@ function Player() {
   const wrap = win.fontScale > 1.5 ? { flexWrap: 'wrap' as const, justifyContent: 'center' as const, rowGap: S.s, columnGap: S.m } : null;
   const books = useBooks();
   const b = now.key ? books.find(x => x.key === now.key) : undefined;
+  const wayBack = useWayBack(b, now.time);
   const big = win.fontScale > 1.3; // large text: titles wrap in full instead of being cut
   const clock = useClock(15_000); // the sleep timer's minutes left
   const onLayout = (e: { nativeEvent: { layout: { width: number; height: number } } }) => {
@@ -93,14 +96,22 @@ function Player() {
   };
   const pickChapter = () => menu('Chapters', b.chapters.map((x, i) => ({
     label: `${i === ci ? '▶ ' : ''}${x.title}  ·  ${fmtTime(x.start)}`,
-    run: () => { attempt(() => P.goToChapter(i), "Couldn't move to that chapter"); },
+    run: () => { attempt(() => jump(b, () => P.goToChapter(i)), "Couldn't move to that chapter"); },
   })));
 
   return (
     <SafeAreaView style={st.screen} onLayout={onLayout}>
       <View style={st.top}>
         <IconButton name="chevron.down" label="Close" onPress={() => router.back()} />
-        <View style={{ flex: 1 }} />
+        {/* Here, not over the page: nothing under a finger moves when it comes or goes. */}
+        <View style={st.middle}>
+          {wayBack !== null ? (
+            <Pressable onPress={() => { attempt(goBack, "Couldn't go back"); }} accessibilityRole="button" accessibilityLabel={`Back to ${fmtTime(wayBack)}, where you were`}
+              style={({ pressed }) => [st.back, pressed && { backgroundColor: c.cardHigh }]}>
+              <Text style={st.backText}>Back to {fmtTime(wayBack)}</Text>
+            </Pressable>
+          ) : null}
+        </View>
         <IconButton name="ellipsis" label={`More for ${b.title}`} onPress={() => bookMenu(b)} />
       </View>
       {notices}
@@ -117,7 +128,7 @@ function Player() {
             <Text style={st.failedText}>This part of the book won&apos;t play. The file may be damaged, or not really audio. Your place is kept.</Text>
             <View style={st.failedButtons}>
               <Button label="Try again" onPress={P.retry} />
-              {b.chapters.length > ci + 1 ? <Button label="Next chapter" kind="quiet" onPress={P.nextChapter} /> : null}
+              {b.chapters.length > ci + 1 ? <Button label="Next chapter" kind="quiet" onPress={() => jump(b, P.nextChapter)} /> : null}
             </View>
           </View>
         ) : null}
@@ -131,13 +142,13 @@ function Player() {
       {/* The bar and the buttons sit in a fixed dock below the page: inside a scrolling page, the page took a
           sideways drag over part-way (APP-CHECKLIST 43ar). */}
       <View style={st.dock}>
-        <SeekBar time={Math.max(0, now.time - chStart)} duration={Math.max(0, chEnd - chStart)} onSeek={s => P.seek(chStart + s)} />
+        <SeekBar time={Math.max(0, now.time - chStart)} duration={Math.max(0, chEnd - chStart)} onSeek={s => jump(b, () => P.seek(chStart + s))} />
         <View style={[st.controls, wrap]}>
-          <IconButton name="backward.end.fill" label="Previous chapter" size={24} onPress={P.prevChapter} />
+          <IconButton name="backward.end.fill" label="Previous chapter" size={24} onPress={() => jump(b, P.prevChapter)} />
           <IconButton name={skipIcon('back', back)} label={`Back ${back} seconds`} size={32} onPress={() => P.skipBy(-skipLengths().back)} />
           <IconButton name={now.playing ? 'pause.fill' : 'play.fill'} label={now.playing ? 'Pause' : 'Play'} size={46} onPress={P.toggle} />
           <IconButton name={skipIcon('forward', fwd)} label={`Forward ${fwd} seconds`} size={32} onPress={() => P.skipBy(skipLengths().forward)} />
-          <IconButton name="forward.end.fill" label="Next chapter" size={24} onPress={P.nextChapter} />
+          <IconButton name="forward.end.fill" label="Next chapter" size={24} onPress={() => jump(b, P.nextChapter)} />
         </View>
       </View>
     </SafeAreaView>
@@ -158,6 +169,9 @@ function Extra({ label, icon, onPress, on }: { label: string; icon: 'gauge.with.
 const useSt = themed(c => StyleSheet.create({
   screen: { flex: 1, backgroundColor: c.bg },
   top: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: S.s },
+  middle: { flex: 1, alignItems: 'center' },
+  back: { minHeight: 44, justifyContent: 'center', paddingHorizontal: S.m, borderRadius: 22, backgroundColor: c.card },
+  backText: { fontFamily: F.sans, fontSize: 16, lineHeight: 21, fontWeight: '600', color: c.accent, textAlign: 'center' },
   body: { paddingHorizontal: S.m, paddingBottom: S.l, gap: S.m, maxWidth: 520, width: '100%', alignSelf: 'center' },
   dock: { paddingHorizontal: S.m, paddingTop: S.s, paddingBottom: S.s, gap: S.s, maxWidth: 520, width: '100%', alignSelf: 'center' },
   art: { alignItems: 'center' },

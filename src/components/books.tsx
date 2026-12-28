@@ -17,6 +17,7 @@ import { noteTrouble } from '@/lib/rate';
 import { deleteBookmark, getBook, getData, setBookmarkNote, setFlash, skipLengths, useBooks, useData } from '@/lib/store';
 import { F, NUM, S, themed, useC } from '@/theme';
 import { errorWords } from '@/lib/error-words';
+import { jump } from '@/lib/way-back';
 
 // ---- icons: SF Symbols on the iPhone, plain glyphs in the browser preview ----
 const GLYPH: Record<string, string> = {
@@ -190,7 +191,7 @@ export function bookmarkPlace(b: Book, m: Bookmark): string {
 }
 
 function playFrom(b: Book, m: Bookmark) {
-  if (attempt(() => P.openBook(b.key, { part: m.part, at: m.at, play: true }), "Couldn't play")) router.push('/now');
+  if (attempt(() => jump(b, () => P.openBook(b.key, { part: m.part, at: m.at, play: true })), "Couldn't play")) router.push('/now');
 }
 
 async function editNote(m: Bookmark) {

@@ -6,6 +6,7 @@ import { attempt } from '@/components/attempt';
 import { Art, bookMenu, BookmarkRow, bookStatus, Icon } from '@/components/books';
 import { Body, Button, H2, HEADING_MAX, Muted } from '@/components/ui';
 import { useHeaderAction } from '@/lib/header';
+import { jump } from '@/lib/way-back';
 import { useScanProgress } from '@/lib/importer';
 import { bookmarksFor, bookTime, chapterAt, fmtTime, fractionOf, progressFor } from '@/lib/library';
 import * as P from '@/lib/player';
@@ -65,7 +66,7 @@ export default function BookScreen() {
           {b.chapters.map((ch, i) => (
             <Pressable key={`${i}-${ch.start}`} disabled={!b.playable} accessibilityState={{ disabled: !b.playable, selected: i === current }}
               aria-disabled={!b.playable} aria-selected={i === current}
-              onPress={() => { if (attempt(() => P.openBook(b.key, { part: b.parts[ch.part].id, at: ch.partStart, play: true }), "Couldn't play")) router.push('/now'); }}
+              onPress={() => { if (attempt(() => jump(b, () => P.openBook(b.key, { part: b.parts[ch.part].id, at: ch.partStart, play: true })), "Couldn't play")) router.push('/now'); }}
               accessibilityRole="button" accessibilityLabel={`${ch.title}, starts at ${fmtTime(ch.start)}${i === current ? ', you are here' : ''}`}
               accessibilityHint="Plays from the start of this chapter"
               style={({ pressed }) => [st.chapter, pressed && { backgroundColor: c.cardHigh }]}>
