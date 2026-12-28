@@ -68,6 +68,13 @@ test('back from a flight in the middle of something: as soon as the first page i
   mockIs.state = 'active'; m.onPage('/'); await jest.advanceTimersByTimeAsync(5000);
   expect(mockReload).toHaveBeenCalledTimes(1);
 });
+test('held back by something unsaved or an Undo on offer: once that is over, without leaving the app', async () => {
+  open(); calm = () => false; mockZone.is = 'Asia/Tokyo';
+  await back(); await back();
+  expect(mockReload).not.toHaveBeenCalled();
+  calm = () => true; await jest.advanceTimersByTimeAsync(10_000);
+  expect(mockReload).toHaveBeenCalledTimes(1);
+});
 test('a phone that does not say where it is, at the start or later, is left alone', async () => {
   mockZone.is = ''; open();
   mockZone.is = 'Asia/Tokyo'; await back();

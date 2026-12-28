@@ -42,7 +42,7 @@ export default function RootLayout() {
   // On return in another time zone the app starts afresh (43hx).
   const path = usePathname();
   useEffect(() => { onPage(path); }, [path]);
-  useEffect(() => watchZone(() => !getNow().playing && !savingBlocked()), []);
+  useEffect(() => watchZone(() => !getNow().playing && getNow().sleepAt === null && !savingBlocked()), []);
   const base = c.scheme === 'dark' ? DarkTheme : DefaultTheme;
   const theme = { ...base, colors: { ...base.colors, background: c.bg, card: c.bg, text: c.text, border: c.line, primary: c.accent } };
   const pushed = { headerShown: true, headerStyle: { backgroundColor: c.bg }, headerTintColor: c.text, headerShadowVisible: false,

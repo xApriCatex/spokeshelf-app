@@ -13,11 +13,14 @@ import { zone } from '@/lib/zone';
 export const AGAIN_MS = 1500;
 /** A page just opened has come to rest. */
 const REST_MS = 400;
+/** Something is unsaved, or an Undo is on offer: looked at again after this long. */
+const LATER_MS = 10_000;
 const FIRST_PAGES = ['/', '/bookmarks'];
 const started = zone();
 let page = '';
 let going = false;
 let again = () => {};
+let later: ReturnType<typeof setTimeout> | undefined;
 
 /** The page now in front, from the root layout. */
 export const onPage = (path: string) => { page = path; setTimeout(again, REST_MS); };
@@ -30,7 +33,8 @@ async function look(calm: () => boolean | Promise<boolean>) {
   if (going || !started || !now || now === started || !free()) return;
   going = true;
   try {
-    if (await calm() && free()) { await reloadAppAsync('time zone'); return; }
+    if (!await calm()) { clearTimeout(later); later = setTimeout(again, LATER_MS); }
+    else if (free()) { await reloadAppAsync('time zone'); return; }
   } catch { console.warn('zone', 'not started afresh'); }
   going = false;
 }
