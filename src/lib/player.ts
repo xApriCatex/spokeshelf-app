@@ -63,6 +63,7 @@ export function openBook(key: string, opts: { part?: string; at?: number; play?:
   book = b;
   setNow({ key, part, time: bookTime(b, part, at), duration: b.seconds, failed: false });
   try { setCurrent(part); } catch { /* preview */ }
+  if (opts.part !== undefined || opts.at !== undefined) save(); // a chosen place is kept, as on the phone
   if (opts.play) start();
 }
 
